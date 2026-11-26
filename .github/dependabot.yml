@@ -1,0 +1,22 @@
+# Dependabot: opens a pull request when a pinned image in compose.yaml has a newer release.
+# Each PR is a notification (GitHub emails the reviewer and shows it in the notifications).
+# Dependabot only changes the image tag or digest. Apply a PR on the host with the
+# update-service runbook (backup first, deploy, verify). Locally built images (infrastructure-*)
+# have no registry and are not tracked.
+version: 2
+updates:
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Berlin"
+    open-pull-requests-limit: 20
+    reviewers:
+      - "dariusgm"
+    labels:
+      - "dependencies"
+      - "docker"
+    commit-message:
+      prefix: "compose"
