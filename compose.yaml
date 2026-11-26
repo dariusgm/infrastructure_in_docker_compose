@@ -278,7 +278,7 @@ services:
 
   # Web UI and API. The only Immich service with a published port.
   immich-server:
-    image: ghcr.io/immich-app/immich-server:v3.3.5
+    image: ghcr.io/immich-app/immich-server:v3.4.2
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -323,7 +323,7 @@ services:
   # CLIP embeddings (smart search) and face recognition. CPU image. Needs outbound access once,
   # to download its models (see immich/README.md).
   immich-machine-learning:
-    image: ghcr.io/immich-app/immich-machine-learning:v3.3.5
+    image: ghcr.io/immich-app/immich-machine-learning:v3.4.2
     restart: unless-stopped
     logging: *logging
     networks:
@@ -337,10 +337,10 @@ services:
       - ${DATA_DIR}/immich/model-cache:/cache
 
   # PostgreSQL 18 with pgvector and VectorChord, built from immich/db/Dockerfile on the
-  # official postgres:18.6 image. Not the Paperless database. See immich/README.md.
+  # official postgres:18.7 image. Not the Paperless database. See immich/README.md.
   immich-db:
     build: ./immich/db
-    image: infrastructure-immich-db:18.6-vectorchord1.1.1
+    image: infrastructure-immich-db:18.7-vectorchord1.1.1
     # Built locally from immich/db, never pulled. Without this, Compose tries to pull the
     # image name first and fails on a host where it was not built yet.
     pull_policy: build
@@ -370,7 +370,7 @@ services:
   # Valkey (Redis-compatible) cache and job queue for Immich. Password required. No volume:
   # Immich rebuilds its content, so it needs neither persistence nor backup.
   immich-redis:
-    image: docker.io/valkey/valkey:9@sha256:c123e3715db63d06d4ad6964884037aa0d5d4d703939b9929954112889708e1d
+    image: docker.io/valkey/valkey:9@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
     restart: unless-stopped
     logging: *logging
     networks:
@@ -395,7 +395,7 @@ services:
   # Separate project (tedornitier/immich-pet-tagger). It has its own CLIP and YOLO models, which it
   # downloads once into /data. The web UI has no login, so it is bound to loopback only.
   immich-pet-tagger:
-    image: ghcr.io/tedornitier/immich-pet-tagger:v1.9.0-cpu
+    image: ghcr.io/tedornitier/immich-pet-tagger:v1.10.0-cpu
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -609,7 +609,7 @@ services:
 
   # One-shot: creates or updates the read-only exporter role in the Immich database.
   immich-db-setup:
-    image: docker.io/library/postgres:18.6-trixie
+    image: docker.io/library/postgres:18.7-trixie
     restart: "no"
     logging: *logging
     depends_on:
@@ -628,7 +628,7 @@ services:
       - psql -h immich-db -U immich -d immich -v exporter_password="$$EXPORTER_PASSWORD" -f /sql/create-exporter-role.sql
 
   immich-db-exporter:
-    image: docker.io/prometheuscommunity/postgres-exporter:v0.20.1
+    image: docker.io/prometheuscommunity/postgres-exporter:v0.21.1
     restart: unless-stopped
     logging: *logging
     networks:
@@ -653,7 +653,7 @@ services:
       REDIS_PASSWORD: ${PAPERLESS_BROKER_PASSWORD:?Set PAPERLESS_BROKER_PASSWORD in .env}
 
   immich-redis-exporter:
-    image: docker.io/oliver006/redis_exporter:v1.96.0
+    image: docker.io/oliver006/redis_exporter:v1.99.0
     restart: unless-stopped
     logging: *logging
     networks:

@@ -3,7 +3,7 @@
 # Built on the official image, pinned to a release. pgvector is compiled from its
 # source tag, VectorChord is installed from its release .deb. Both are checked against
 # a SHA256 sum, so a changed download fails the build.
-FROM docker.io/library/postgres:18.6-trixie
+FROM docker.io/library/postgres:18.7-trixie
 
 ARG TARGETARCH
 # pgvector 0.8.5 is the version that VectorChord 1.1.1 is released with.

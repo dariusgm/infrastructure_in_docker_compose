@@ -10,30 +10,30 @@ The services are part of the root `compose.yaml` (`immich-server`, `immich-machi
 
 ## Version and dependencies
 
-Pinned to **Immich v3.3.5**, the latest stable release (21 Oct 2026):
-https://github.com/immich-app/immich/releases/tag/v3.3.5
+Pinned to **Immich v3.4.2**, the latest stable release:
+https://github.com/immich-app/immich/releases/tag/v3.4.2
 
 The images are the ones of that release's compose file, including digests:
-https://github.com/immich-app/immich/blob/v3.3.5/docker/docker-compose.yml
+https://github.com/immich-app/immich/blob/v3.4.2/docker/docker-compose.yml
 
 | Image | Version | Why this one |
 | --- | --- | --- |
-| `immich-server`, `immich-machine-learning` | `v3.3.5` | Latest stable release |
-| `immich-db` | `immich/db/Dockerfile`: `postgres:18.6-trixie` + pgvector 0.8.5 + VectorChord 1.1.1 | Built locally, pinned by version and SHA256. Not Immich's own image. |
-| `immich-redis` | `valkey/valkey:9` (digest of v3.3.5) | Valkey 9 as used by the release |
+| `immich-server`, `immich-machine-learning` | `v3.4.2` | Latest stable release |
+| `immich-db` | `immich/db/Dockerfile`: `postgres:18.7-trixie` + pgvector 0.8.5 + VectorChord 1.1.1 | Built locally, pinned by version and SHA256. Not Immich's own image. |
+| `immich-redis` | `valkey/valkey:9` (digest of v3.4.2) | Valkey 9 as used by the release |
 
 **Database decision:** Immich's own image is PostgreSQL 14, which reaches end of life in November
-2026 (not verified against an official source). The database therefore runs on PostgreSQL 18.6, the
+2026 (not verified against an official source). The database therefore runs on PostgreSQL 18.7, the
 same major version as Paperless, built from `immich/db/Dockerfile`:
 
-- Base: official `postgres:18.6-trixie`.
+- Base: official `postgres:18.7-trixie`.
 - pgvector 0.8.5, compiled from its source tag, checked against its SHA256 sum. pgvector stays
   installed, because VectorChord uses its types. Its README lists support for PostgreSQL 13 and up.
 - VectorChord 1.1.1 from its release `.deb`, checked against its SHA256 sum. Preloaded with
   `shared_preload_libraries=vchord.so`. VectorChord is the vector extension Immich uses. pgvecto.rs
   was dropped in Immich 3.0.
 - The Immich documentation lists PostgreSQL `>= 14, < 20` and VectorChord `>= 0.3, < 2.0` as known
-  to work. This combination is within that range, but it is **not** the image the v3.3.5 release
+  to work. This combination is within that range, but it is **not** the image the v3.4.2 release
   ships with. That was a deliberate choice, and it needs to be tested before the server deploy.
 
 The database files moved to `${DATA_DIR}/immich/postgres18`. Starting with PostgreSQL 18, the
@@ -86,7 +86,7 @@ the mobile client, and those cannot be rebuilt. This setup is a read-only archiv
 not happen. If uploads are allowed, back up `upload/` as well.
 
 Immich's own database dumps in `backups/` (if its built-in backup is enabled, check the settings and
-the docs of v3.3.5) are on the same disk. They are not a substitute for the off-site copy.
+the docs of v3.4.2) are on the same disk. They are not a substitute for the off-site copy.
 
 ## Database backup
 
@@ -144,7 +144,7 @@ stopped stack with the same Immich version and an empty `${DATA_DIR}/immich/post
 2. **External library:** Administration > External Libraries > Create library. Owner: the admin.
    Import paths: `/mnt/originals/1`, `/mnt/originals/2` and `/mnt/originals/3`, one library each. Name them in the UI, for example after the owner. Start the scan. Immich only reads there.
 3. **Read-only check:** Immich may report that it cannot write a marker file into the import path.
-   Check the Immich documentation for v3.3.5 for how to handle this. Any marker file is created on the
+   Check the Immich documentation for v3.4.2 for how to handle this. Any marker file is created on the
    NAS side, because the mount is read-only inside the container.
 4. **Models:** the first scan downloads the CLIP and face models. Check that smart search returns
    results once the scan has finished.
@@ -173,7 +173,7 @@ After changing `.env` or `compose.yaml`, run `python3 deploy.py deploy`. A plain
 ## Open decisions
 
 1. **Immich on a non-release database image:** the database runs on PostgreSQL 18 with our own build,
-   not the image of Immich v3.3.5. Test it on the test system (scan, search, faces, backup and restore)
+   not the image of Immich v3.4.2. Test it on the test system (scan, search, faces, backup and restore)
    before the server deploy. Check again with each Immich release whether its default image changes.
 2. **Backup target** for the database dumps and the originals: which medium and who runs the copy.
 3. **Backup job**: not in the root `backup` container. Options: a cron job on the host, or a separate
@@ -184,7 +184,7 @@ After changing `.env` or `compose.yaml`, run `python3 deploy.py deploy`. A plain
 6. **Health checks** for `immich-server` and `immich-machine-learning` are not set. The image's HTTP
    endpoint was not verified. Add them after checking against the running image.
 7. **NAS offline:** if the share is not mounted, the container sees an empty folder. A library scan
-   could then mark the assets as missing. Check in the Immich v3.3.5 docs what a scan does with
+   could then mark the assets as missing. Check in the Immich v3.4.2 docs what a scan does with
    missing files before the stack runs unattended. Consider a scan only when the mount is verified.
 8. **Not tested here:** this machine had no Docker, so `docker compose config`, the start and the
    restore test have **not** been run.
@@ -194,7 +194,7 @@ After changing `.env` or `compose.yaml`, run `python3 deploy.py deploy`. A plain
 `immich-pet-tagger` tags your own pets (dogs, cats) in Immich as people, the same way Immich tags
 faces. Immich's face recognition only finds humans. The tagger is a separate project,
 [tedornitier/immich-pet-tagger](https://github.com/tedornitier/immich-pet-tagger), pinned to
-`v1.9.0-cpu` in `compose.yaml`. It has its own models: YOLOv8n finds the animals and CLIP ViT-B-16
+`v1.10.0-cpu` in `compose.yaml`. It has its own models: YOLOv8n finds the animals and CLIP ViT-B-16
 matches them against your reference photos. The models (about 360 MB) are downloaded once on the
 first scan into `${DATA_DIR}/immich/pet-tagger` and `${DATA_DIR}/immich/pet-tagger-cache`.
 
