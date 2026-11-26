@@ -6,15 +6,17 @@ Full runbook: `paperless/README.md` on the host repo, section 7 (Updates).
 ## Where the version lives
 - `compose.yaml`, service `paperless`: `image: ghcr.io/paperless-ngx/paperless-ngx:<tag>`
 - Also check the exporter (`paperless-app-exporter`), it talks to the API and is version-independent.
-- Other paperless images (`paperless-db` postgres 18, `paperless-broker` valkey 9, `paperless-gotenberg`,
+- Other paperless images (`paperless-db`, `paperless-broker`, `paperless-gotenberg`,
   `paperless-tika`) are separate updates. Do not bundle them with the app update.
 
-## Version history
-- Running at the time of writing: 3.3.4. Latest release: 3.4.2 (Nov 2026).
-- 3.4.0 notes: ImageMagick dropped as a dependency (PDF thumbnails now via poppler). Check that
-  nothing in the stack relies on ImageMagick. New Celery and AI-chat features.
-- 3.4.2 notes: Gotenberg dependency bump 8.37 → 8.38 (tracked by Dependabot upstream; update
-  `paperless-gotenberg` separately after verifying conversions).
+## Versions
+- Do not record versions in this file. The pinned version is the `image:` line in `compose.yaml`
+  (service `paperless`). Read it from there.
+- Latest release: `gh api repos/paperless-ngx/paperless-ngx/releases/latest --jq .tag_name`.
+- Release notes for each version between the pinned tag and the target:
+  `gh api repos/paperless-ngx/paperless-ngx/releases/tags/<tag> --jq .body`. Check for dependency
+  removals (e.g. ImageMagick), data migrations, and new required settings such as
+  `PAPERLESS_ALLOWED_HOSTS`.
 
 ## Extra checks for paperless
 - Migrations run on start. Watch `docker compose logs -f paperless` until the web server is up.
