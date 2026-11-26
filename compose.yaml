@@ -86,7 +86,7 @@ services:
 
   # Web UI, API, consumer and scheduler of Paperless-ngx.
   paperless:
-    image: ghcr.io/paperless-ngx/paperless-ngx:3.4.2
+    image: ghcr.io/paperless-ngx/paperless-ngx:3.5.1
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -111,6 +111,8 @@ services:
       PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY:?Set PAPERLESS_SECRET_KEY in .env}
       # Address in the browser. Used for links, CSRF and allowed hosts.
       PAPERLESS_URL: ${PAPERLESS_URL:-http://${HOST_IP}:8083}
+      # Since 3.5.0 hosts must be listed. "paperless" is the name the app-exporter uses.
+      PAPERLESS_ALLOWED_HOSTS: localhost,127.0.0.1,paperless,${HOST_IP}
       PAPERLESS_ADMIN_USER: ${PAPERLESS_ADMIN_USER:?Set PAPERLESS_ADMIN_USER in .env}
       PAPERLESS_ADMIN_PASSWORD: ${PAPERLESS_ADMIN_PASSWORD:?Set PAPERLESS_ADMIN_PASSWORD in .env}
       PAPERLESS_ADMIN_MAIL: ${PAPERLESS_ADMIN_MAIL:-}
