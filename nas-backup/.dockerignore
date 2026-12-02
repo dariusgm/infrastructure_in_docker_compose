@@ -1,0 +1,8 @@
+*
+!nas_backup.py
+!manifest.py
+!control.py
+!worker.py
+!web.py
+!entrypoint.sh
+!requirements.txt
