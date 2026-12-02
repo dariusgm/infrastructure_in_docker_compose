@@ -964,6 +964,33 @@ services:
       - "${HOST_IP}:${PET_TAGGER_WEB_PORT:-8086}:8086"
       # Scan page behind the same login (see the third server block in buchindex-web/nginx.conf).
       - "${HOST_IP}:8087:8087"
+      # NAS backup page (nas-backup, web.py) behind the same login. See nas-backup/README.md.
+      - "${HOST_IP}:8088:8088"
+
+  # NAS backup to Internxt Drive: a worker that runs the transfers and a web page for progress,
+  # speed and start/stop. Only buchindex-web (nginx, with login) publishes the page. See nas-backup/README.md.
+  nas-backup:
+    build: ./nas-backup
+    image: infrastructure-nas-backup:1
+    pull_policy: build
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      NAS_BACKUP_SOURCES: "darius=/mnt/immich-originals/1:ela=/mnt/immich-originals/2:jaron=/mnt/immich-originals/3"
+      NAS_BACKUP_REMOTE: internxt
+      # Daytime cap 80 KiB/s (about 0.65 Mbit/s) from 07:00, no limit from 23:00. Berlin time (TZ in the image).
+      NAS_BACKUP_BWLIMIT: "07:00,80k 23:00,off"
+      # One pass per week when nothing is started by hand.
+      NAS_BACKUP_INTERVAL_SECONDS: "604800"
+    volumes:
+      - ${DATA_DIR}/nas-backup/rclone:/config/rclone
+      - ${DATA_DIR}/nas-backup/state:/state
+      - /mnt/immich-originals/1:/mnt/immich-originals/1:ro
+      - /mnt/immich-originals/2:/mnt/immich-originals/2:ro
+      - /mnt/immich-originals/3:/mnt/immich-originals/3:ro
+    # Internal only: buchindex-web reaches the page on this port; nothing is published on the host.
+    expose:
+      - "8092"
 
   # Makes the buchindex data directory writable for the buchindex user (same UID as the image below).
   buchindex-init:
