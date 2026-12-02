@@ -945,6 +945,7 @@ services:
       - meilisearch-ui
       - meilisearch
       - immich-pet-tagger
+      - scan-web
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -961,6 +962,8 @@ services:
       - "${HOST_IP}:${BUCHINDEX_WEB_PORT:-8085}:80"
       # Pet tagger behind the same login (see the second server block in buchindex-web/nginx.conf).
       - "${HOST_IP}:${PET_TAGGER_WEB_PORT:-8086}:8086"
+      # Scan page behind the same login (see the third server block in buchindex-web/nginx.conf).
+      - "${HOST_IP}:8087:8087"
 
   # Makes the buchindex data directory writable for the buchindex user (same UID as the image below).
   buchindex-init:
@@ -1001,6 +1004,80 @@ services:
     volumes:
       - ${BUCHINDEX_BOOKS_DIR:-${HOME}/books}:/books:ro
       - ${DATA_DIR}/buchindex/data:/data
+
+  # --- Scanner bridge: scans from the Brother scanner to the consume share (see scan-bridge/README.md) ---
+  # Runs once: gives the inbox to the UID the bridge runs as (1000), like laya-init.
+  scan-bridge-init:
+    image: docker.io/library/busybox:1.37.0
+    restart: "no"
+    logging: *logging
+    command: ["sh", "-c", "chown -R 1000:1000 /inbox"]
+    volumes:
+      - ${DATA_DIR}/scan-bridge/inbox:/inbox
+
+  # Moves each scan from the inbox onto the consume share that Paperless imports from. pull_scan.py
+  # (run with docker compose exec) puts the scans into the inbox.
+  # Scan page (web.py). Served through buchindex-web on port 8087, behind its login.
+  scan-web:
+    build: ./scan-bridge
+    image: infrastructure-scan-bridge
+    # The image starts bridge.py by default. This service runs the web page instead.
+    entrypoint: []
+    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "web:app"]
+    depends_on:
+      scan-bridge-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    logging: *logging
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 256m
+    pids_limit: 64
+    healthcheck:
+      # /health reports memory use and OOM kills (see scan-bridge/web.py).
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    environment:
+      SCANNER_URL: ${SCANNER_URL:-http://192.168.178.60}
+      # gunicorn writes a control socket to HOME; the root file system is read-only.
+      HOME: /tmp
+    volumes:
+      - ${DATA_DIR}/scan-bridge/inbox:/var/spool/scan-bridge
+
+  scan-bridge:
+    build: ./scan-bridge
+    depends_on:
+      scan-bridge-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    logging: *logging
+    # The bridge is only a client of the consume share and the LAN. It needs no internal network.
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 256m
+    pids_limit: 64
+    environment:
+      # Scanner on the LAN, used by pull_scan.py (eSCL). Publishes no port.
+      SCANNER_URL: ${SCANNER_URL:-http://192.168.178.60}
+    volumes:
+      - ${DATA_DIR}/scan-bridge/inbox:/var/spool/scan-bridge
+      # SMB share from the NAS, mounted on the host by server/consume-mount.sh.
+      - /mnt/paperless-consume:/consume
 
 # Example component:
 #

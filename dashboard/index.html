@@ -62,6 +62,7 @@
     <tr><td>embedding</td><td>8090</td><td>8080</td><td>TCP</td><td>Embedding-Modell bge-m3, OpenAI-kompatible API (Paperless, /v1)</td></tr>
     <tr><td>immich-pet-tagger</td><td>8086</td><td>8000</td><td>TCP</td><td>Pet Tagger, mit Login (buchindex-web)</td></tr>
     <tr><td>buchindex-web</td><td>8085</td><td>80</td><td>TCP</td><td>Such-Dashboard für buchindex, mit Login (Meilisearch-Oberfläche)</td></tr>
+    <tr><td>scan-web (über buchindex-web)</td><td>8087</td><td>8087</td><td>TCP</td><td>Scanner-Seite (Quelle, Farbe, Dokument oder Seite), mit Login</td></tr>
     <tr><td>meilisearch</td><td>127.0.0.1:7700</td><td>7700</td><td>TCP</td><td>Suchindex buchindex (nur lokal)</td></tr>
     <tr><td>laya-metrics</td><td>127.0.0.1:8100</td><td>8100</td><td>TCP</td><td>Laya-Judge-API mit Zähler (nur lokal)</td></tr>
   </tbody>
@@ -117,6 +118,7 @@
     { name: "Immich", scheme: "http", port: 2283, path: "/", note: "Fotoarchiv" },
     { name: "Pet Tagger", scheme: "http", port: 8086, path: "/", note: "Haustiere in Immich taggen (mit Login)" },
     { name: "Buchindex-Suche", scheme: "http", port: 8085, path: "/", note: "Such-Dashboard für Bücher (mit Login)" },
+    { name: "Scanner", scheme: "http", port: 8087, path: "/", note: "Dokumente scannen (mit Login)" },
     { name: "Pi-hole", scheme: "http", port: 8082, path: "/admin", note: "DNS und Werbeblocker" },
     { name: "Vaultwarden", scheme: "https", port: 8084, path: "/", note: "Passwortverwaltung" },
     { name: "Grafana", scheme: "http", port: 3000, path: "/", note: "Überwachung" }

@@ -156,9 +156,9 @@ docker compose logs --tail 20 paperless
 ### Upload and scanner
 
 - **Upload** in the web UI, or drag and drop onto the page. The upload works without the share.
-- **Scanner**: point the scanner's "scan to folder" at the NAS share (for example
-  `\\<SMB_HOST>\<SMB_SHARE>`) with the `paperless` user. Some scanners only support SMB 1, which
-  the NAS may refuse. Check the scanner documentation first.
+- **Scanner (Brother MFC-L2710DW)**: the scanner has no scan-to-folder profile for the NAS share.
+  It uploads its scans with FTP to `scan-bridge`, which moves them onto the consume folder. See
+  `scan-bridge/README.md` for the scanner settings and `SCAN_FTP_PASSWORD` in `.env`.
 
 ## 6. Backups
 

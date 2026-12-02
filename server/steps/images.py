@@ -12,8 +12,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import ROOT, Stack, env_file_arg, read_env, status  # noqa: E402
 
-BUILD_CONTEXTS = ["dashboard", "apt-cache", "url-proxy", "backup", "immich/db"]
-BUILD_SERVICES = ["dashboard", "apt-cache", "url-proxy", "backup", "immich-db"]
+BUILD_CONTEXTS = ["dashboard", "apt-cache", "url-proxy", "backup", "immich/db", "scan-bridge"]
+BUILD_SERVICES = ["dashboard", "apt-cache", "url-proxy", "backup", "immich-db", "scan-bridge"]
 
 
 def fingerprint():
