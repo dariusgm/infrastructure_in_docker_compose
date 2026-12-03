@@ -67,8 +67,9 @@ worked.
 | `NAS_BACKUP_DEST` | `nas-backup` | Folder on Internxt; each source goes into `<dest>/<folder name>`. |
 | `NAS_BACKUP_BWLIMIT` | `550k` | Upload limit. 5 Mbit/s is about 625 KiB/s. Schedules work too, e.g. `08:00,550k 23:00,off`. |
 | `NAS_BACKUP_TRANSFERS` | `1` | Parallel uploads. Keep at 1 on a slow line. |
-| `NAS_BACKUP_CHECKERS` | `4` | Parallel comparisons. |
-| `NAS_BACKUP_RETRIES` | `5` | Extra attempts per folder, waiting 1, 2, 4 ... up to 30 minutes. |
+| `NAS_BACKUP_CHECKERS` | `1` | Parallel comparisons. One at a time while the Internxt rate limit is an issue. |
+| `NAS_BACKUP_RETRIES` | `5` | Extra attempts per file on other errors, waiting 2, 4, 8 ... up to 60 seconds. A rate limit from Internxt is not counted here: the pass waits instead (1, 2, 4, 8 minutes, then 8 minutes, each with up to 1 minute of jitter). |
+| `NAS_BACKUP_MANIFEST_PUSH_SECONDS` | `3600` | Longest time between two pushes of the manifest to Internxt during a folder. The push runs after a batch. A crash then leaves a manifest at most this old on Internxt. 0 pushes after every batch. |
 | `NAS_BACKUP_EXCLUDES` | Synology thumbnails and recycle bins, `.DS_Store`, `Thumbs.db`, `*.tmp` | Comma-separated rclone patterns. |
 | `NAS_BACKUP_INTERVAL_SECONDS` | `86400` | Pause between backups in `loop`. |
 | `NAS_BACKUP_LOG_DIR` | `/state` in the image | Log files and the lock file. |

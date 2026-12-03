@@ -6,8 +6,11 @@ How a run works, per source folder:
 2. Compare with the local manifest. New or changed files are the only upload candidates.
 3. Upload them with `rclone copy --files-from-raw --no-check-dest`, in batches. After each
    successful batch the manifest is updated and saved, so an interrupted run resumes.
-4. Push the manifest to Internxt (`<dest>/manifest-<name>.json.gz`, next to the folders). After losing the NAS,
-   a run fetches this manifest and continues from it.
+4. Push the manifest to Internxt (`<dest>/manifest-<name>.json.gz`, next to the folders). The push
+   happens after every batch once NAS_BACKUP_MANIFEST_PUSH_SECONDS have passed since the last one
+   (default 1 hour), and at the end of the folder. So a crash late in a long run leaves a recent
+   manifest on Internxt, not one from the start of the run. After losing the NAS, a run fetches
+   this manifest and continues from it.
 
 Without a manifest (first run, or local state and remote manifest both gone), the folder is
 checked against Internxt once with `rclone copy --size-only`, then the manifest is written.
@@ -27,14 +30,18 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import fcntl
+import json
 import logging
+import random
 import os
 import re
 import signal
 import subprocess
 import sys
-import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -93,6 +100,7 @@ class Config:
     batch: int            # files per rclone call; the manifest is saved after each batch
     log_dir: Path
     excludes: list[str]
+    manifest_push_seconds: int = 3600  # push the manifest to Internxt at most this often during a folder
 
 
 def parse_source(entry: str) -> Source:
@@ -135,6 +143,10 @@ def load_config(env: dict[str, str] | None = None) -> Config:
     if batch < 1:
         raise ConfigError("NAS_BACKUP_BATCH must be at least 1.")
 
+    manifest_push_seconds = int(env.get("NAS_BACKUP_MANIFEST_PUSH_SECONDS", "3600"))
+    if manifest_push_seconds < 0:
+        raise ConfigError("NAS_BACKUP_MANIFEST_PUSH_SECONDS must be 0 or more.")
+
     return Config(
         sources=sources,
         remote=remote,
@@ -142,12 +154,13 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         # Upload is about 625 KiB/s (5 Mbit/s). Daytime is capped at 80 KiB/s (about 0.65 Mbit/s),
         # which leaves room for video calls. From 23:00 to 07:00 there is no limit.
         bwlimit=env.get("NAS_BACKUP_BWLIMIT", DEFAULT_BWLIMIT),
-        transfers=int(env.get("NAS_BACKUP_TRANSFERS", "4")),
-        checkers=int(env.get("NAS_BACKUP_CHECKERS", "8")),
+        transfers=int(env.get("NAS_BACKUP_TRANSFERS", "1")),
+        checkers=int(env.get("NAS_BACKUP_CHECKERS", "1")),
         retries=int(env.get("NAS_BACKUP_RETRIES", "5")),
         batch=batch,
         log_dir=Path(env.get("NAS_BACKUP_LOG_DIR", str(Path.home() / ".local/state/nas-backup"))),
         excludes=excludes,
+        manifest_push_seconds=manifest_push_seconds,
     )
 
 
@@ -191,22 +204,6 @@ def remote_manifest(cfg: Config, src: Source) -> str:
     return remote_folder(cfg, f"manifest-{src.name}.json.gz")
 
 
-def batch_command(cfg: Config, src: Source, files_list: Path, log_file: Path, *, check: bool) -> list[str]:
-    """Upload the listed files. check=False: no comparison with Internxt (manifest says they changed).
-    check=True: compare each listed file by size first (no manifest yet)."""
-    return [
-        "rclone", "copy", str(src.path), remote_folder(cfg, src.name),
-        "--files-from-raw", str(files_list),
-        "--size-only" if check else "--no-check-dest",
-        "--transfers", str(cfg.transfers),
-        "--bwlimit", _bwlimit() if _bwlimit else cfg.bwlimit,
-        "--retries", "3", "--low-level-retries", "10",
-        "--stats", "60s", "--stats-one-line",
-        "--log-file", str(log_file), "--log-level", "INFO",
-        *RC_FLAGS,
-    ]
-
-
 def run_rclone(args: list[str]) -> int:
     """Run rclone and return its exit code. While it runs, the tick hook may pause, resume or stop it."""
     log.debug("running: %s", " ".join(args))
@@ -226,43 +223,222 @@ def run_rclone(args: list[str]) -> int:
                 raise Aborted("stopped from the web app")
 
 
-def with_retries(cfg: Config, label: str, attempt_fn: Callable[[], int]) -> bool:
-    """Run attempt_fn, retrying with backoff (1, 2, 4 ... up to 30 minutes). True on success."""
-    for attempt in range(1, cfg.retries + 2):
-        log.info("%s (attempt %d)", label, attempt)
-        code = attempt_fn()
-        if code == 0:
-            return True
-        if attempt <= cfg.retries:
-            wait = min(60 * 2 ** (attempt - 1), 1800)
-            log.warning("rclone exit %d, retrying in %d s", code, wait)
-            time.sleep(wait)
-    return False
-
-
 def chunks(items: list[str], size: int) -> Iterator[list[str]]:
     for i in range(0, len(items), size):
         yield items[i:i + size]
 
 
-def fetch_remote_manifest(cfg: Config, src: Source, local: Path) -> bool:
+# --- remote control session ----------------------------------------------------------------------
+# One rclone rcd process per pass. It logs in once and keeps the session for every file, which is
+# one login per pass instead of one per batch. Internxt's rate limit (error 1015, HTTP 429) stops the
+# pass. The pass then waits with exponential backoff plus jitter and tries again.
+
+RC_BACKOFF_FIRST = 60  # seconds before the first retry after a rate limit
+RC_BACKOFF_MAX = 480   # the exponential part stops growing at 8 minutes
+RC_JITTER = 60         # plus up to one minute of random jitter
+CALL_TIMEOUT = 900     # seconds for one remote-control call
+RCD_START_TIMEOUT = 30
+_RATE_LIMIT = re.compile(r"\b(1015|429)\b")
+
+
+class RateLimited(Exception):
+    """Internxt refused a call with its rate limit (error 1015 or HTTP 429). The pass stops and waits."""
+
+
+class CallFailed(Exception):
+    """A remote-control call failed for another reason. The file is retried, then left pending."""
+
+
+def rate_limit_wait(attempt: int, rng=random) -> float:
+    """Seconds to wait before retry number `attempt` (1 = first retry): 1, 2, 4, 8 minutes, capped at 8,
+    plus up to one minute of jitter."""
+    base = min(RC_BACKOFF_FIRST * 2 ** (attempt - 1), RC_BACKOFF_MAX)
+    return base + rng.uniform(0, RC_JITTER)
+
+
+def _is_stopped(pid: int) -> bool:
+    """True when the process is stopped by SIGSTOP (the worker pauses a transfer that way)."""
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            state = fh.read().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state == "T"
+
+
+def check_tick(proc: subprocess.Popen) -> None:
+    """Ask the tick hook whether to go on. Stop raises Aborted. A pause is waited out here."""
+    while True:
+        if _tick and not _tick(proc):
+            raise Aborted("stopped from the web app")
+        if not _is_stopped(proc.pid):
+            return
+        time.sleep(TICK_SECONDS)
+
+
+class Session:
+    """The rclone rcd process of one pass. Calls go to it over the remote-control API."""
+
+    def __init__(self, cfg: Config, stamp: str):
+        self.cfg = cfg
+        self.stamp = stamp
+        self.proc: subprocess.Popen | None = None
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self) -> None:
+        """Start the daemon. This is the only login of the pass, unless the daemon dies and is started again."""
+        self.close()
+        args = [
+            "rclone", "rcd", "--rc-addr", RC_ADDR, "--rc-no-auth",
+            "--transfers", str(self.cfg.transfers), "--checkers", str(self.cfg.checkers),
+            "--bwlimit", _bwlimit() if _bwlimit else self.cfg.bwlimit,
+            "--retries", "3", "--low-level-retries", "10",
+            "--log-file", str(self.cfg.log_dir / f"{self.stamp}-rcd.log"), "--log-level", "INFO",
+        ]
+        try:
+            self.proc = subprocess.Popen(args)
+        except FileNotFoundError:
+            raise CallFailed("rclone is not installed")
+        deadline = time.monotonic() + RCD_START_TIMEOUT
+        while time.monotonic() < deadline:
+            if not self.alive():
+                raise CallFailed(f"rclone rcd exited with code {self.proc.returncode}")
+            try:
+                self.raw("rc/noop", {})
+                log.info("rclone remote control started (one login for this pass)")
+                return
+            except CallFailed:
+                time.sleep(0.5)
+        raise CallFailed("rclone rcd did not answer")
+
+    def raw(self, method: str, params: dict):
+        req = urllib.request.Request(
+            f"http://{RC_ADDR}/{method}", data=json.dumps(params).encode("utf-8"),
+            method="POST", headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=CALL_TIMEOUT) as resp:
+                return json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            text = exc.read().decode("utf-8", "replace")
+            if _RATE_LIMIT.search(text):
+                raise RateLimited(text[:300])
+            raise CallFailed(f"{method}: HTTP {exc.code}: {text[:300]}")
+        except OSError as exc:  # connection refused, timeout, reset
+            raise CallFailed(f"{method}: {exc}")
+
+    def call(self, method: str, params: dict):
+        """One call. It runs in a thread so the tick hook (stop and pause) is still seen while it waits."""
+        box: dict = {}
+
+        def run():
+            try:
+                box["result"] = self.raw(method, params)
+            except BaseException as exc:  # handed back to the calling thread
+                box["error"] = exc
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        while thread.is_alive():
+            thread.join(TICK_SECONDS)
+            if thread.is_alive() and self.alive():
+                try:
+                    check_tick(self.proc)
+                except Aborted:
+                    self.close()  # ends the daemon, so the call fails at once
+                    raise
+        if "error" in box:
+            raise box["error"]
+        return box["result"]
+
+    def copy_file(self, src_fs: str, src_remote: str, dst_fs: str, dst_remote: str, *, size_only: bool) -> None:
+        params = {"srcFs": src_fs, "srcRemote": src_remote, "dstFs": dst_fs, "dstRemote": dst_remote}
+        if size_only:
+            params["_config"] = {"SizeOnly": True}
+        self.call("operations/copyfile", params)
+
+    def close(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None or proc.poll() is not None:
+            return
+        os.kill(proc.pid, signal.SIGCONT)  # a stopped process cannot handle SIGTERM
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def ensure_session(session: Session) -> None:
+    if not session.alive():
+        session.start()
+
+
+def tick(session: Session) -> None:
+    if session.alive():
+        check_tick(session.proc)
+
+
+def wait_polled(session: Session, seconds: float) -> None:
+    """Wait, staying responsive to Stop and pause from the web app."""
+    end = time.monotonic() + seconds
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(TICK_SECONDS, left))
+        tick(session)
+
+
+def copy_file_with_retries(session: Session, cfg: Config, src: Source, rel: str) -> bool:
+    """Upload one file. Size-only: a file already on Internxt with the same size is skipped, so a resume
+    after a stop or crash does not upload it twice. Retries other errors; a rate limit is not retried here."""
+    for attempt in range(1, cfg.retries + 2):
+        try:
+            ensure_session(session)
+            session.copy_file(str(src.path), rel, remote_folder(cfg, src.name), rel, size_only=True)
+            return True
+        except CallFailed as exc:
+            log.warning("%s: %s failed (attempt %d): %s", src.name, rel, attempt, exc)
+            if attempt <= cfg.retries:
+                time.sleep(min(2 ** attempt, 60))
+    return False
+
+
+def fetch_remote_manifest(session: Session, cfg: Config, src: Source, local: Path) -> bool:
     """Download the manifest pushed to Internxt, e.g. after the local state was lost."""
     local.parent.mkdir(parents=True, exist_ok=True)
-    code = run_rclone(["rclone", "copyto", remote_manifest(cfg, src), str(local), *RC_FLAGS])
-    return code == 0 and local.exists()
+    try:
+        ensure_session(session)
+        session.copy_file(remote_folder(cfg), f"manifest-{src.name}.json.gz", str(local.parent), local.name,
+                          size_only=False)
+    except CallFailed as exc:
+        log.info("%s: no manifest on Internxt (%s)", src.name, exc)
+        return False
+    return local.exists()
 
 
-def push_manifest(cfg: Config, src: Source, local: Path) -> bool:
-    code = run_rclone(["rclone", "copyto", str(local), remote_manifest(cfg, src), "--no-check-dest", *RC_FLAGS])
-    if code != 0:
-        log.error("Could not push the manifest of %s (exit %d). Local copy kept: %s", src.name, code, local)
-    return code == 0
+def push_manifest(session: Session, cfg: Config, src: Source, local: Path) -> bool:
+    """Copy the local manifest to Internxt. Not size-only: an updated manifest can have the same size."""
+    try:
+        ensure_session(session)
+        session.copy_file(str(local.parent), local.name, remote_folder(cfg), f"manifest-{src.name}.json.gz",
+                          size_only=False)
+    except CallFailed as exc:
+        log.error("Could not push the manifest of %s (%s). Local copy kept: %s", src.name, exc, local)
+        return False
+    return True
 
 
-def backup_source(cfg: Config, src: Source, stamp: str) -> bool:
-    """Back up one folder. True if every new or changed file was uploaded."""
+def backup_source(cfg: Config, src: Source, stamp: str, session: Session) -> bool:
+    """Back up one folder. True if every new or changed file was uploaded. Raises RateLimited when
+    Internxt refuses a call; the files uploaded so far are already in the manifest."""
     local = manifest_path(cfg, src)
-    if not local.exists() and not fetch_remote_manifest(cfg, src, local):
+    ensure_session(session)
+    if not local.exists() and not fetch_remote_manifest(session, cfg, src, local):
         log.warning("%s: no manifest locally or on Internxt. Full check against Internxt.", src.name)
 
     base = mf.load(local) if local.exists() else None
@@ -271,41 +447,34 @@ def backup_source(cfg: Config, src: Source, stamp: str) -> bool:
     _report({"event": "scan", "source": src.name, "files": len(current),
              "bytes": sum(size for size, _ in current.values())})
 
-    check = base is None  # no manifest: compare with Internxt, file by file, before uploading
     todo = mf.changed(current, base)
     size = sum(current[p][0] for p in todo)
     log.info("%s: %d files to upload (%s)%s", src.name, len(todo), human(size),
-             ", full check against Internxt" if check else "")
+             ", full check against Internxt" if base is None else "")
 
     done = dict(base or {})
     all_ok = True
+    last_push = time.monotonic()
     n_batches = -(-len(todo) // cfg.batch)
-    list_dir = cfg.log_dir / "lists"
-    list_dir.mkdir(parents=True, exist_ok=True)
-    for index, batch in enumerate(chunks(todo, cfg.batch)):
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=list_dir, delete=False,
-                                         prefix=f"{stamp}-{src.name}-", suffix=".txt") as fh:
-            fh.write("\n".join(batch) + "\n")
-            files_list = Path(fh.name)
-        _report({"event": "batch", "source": src.name, "index": index + 1, "batches": n_batches,
-                 "files": len(batch)})
-        try:
-            log_file = cfg.log_dir / f"{stamp}-{src.name}-batch{index:05d}.log"
-            ok = with_retries(
-                cfg, f"{src.name}: batch {index} ({len(batch)} files)",
-                lambda: run_rclone(batch_command(cfg, src, files_list, log_file, check=check)),
-            )
-        finally:
-            files_list.unlink(missing_ok=True)
-        if ok:
-            for p in batch:
-                done[p] = current[p]
+    try:
+        for index, batch in enumerate(chunks(todo, cfg.batch)):
+            _report({"event": "batch", "source": src.name, "index": index + 1, "batches": n_batches,
+                     "files": len(batch)})
+            for rel in batch:
+                tick(session)
+                if copy_file_with_retries(session, cfg, src, rel):
+                    done[rel] = current[rel]
+                else:
+                    all_ok = False
+                    log.error("%s: %s stays pending for the next run", src.name, rel)
             mf.save(local, src.name, done)
-        else:
-            all_ok = False
-            log.error("%s: batch %d failed, its files stay pending for the next run", src.name, index)
-
-    push_ok = push_manifest(cfg, src, local)
+            log.info("%s: batch %d of %d saved (%d files recorded)", src.name, index + 1, n_batches, len(done))
+            if time.monotonic() - last_push >= cfg.manifest_push_seconds and push_manifest(session, cfg, src, local):
+                last_push = time.monotonic()
+    except BaseException:
+        mf.save(local, src.name, done)  # keep what was uploaded so far, also on a rate limit or stop
+        raise
+    push_ok = push_manifest(session, cfg, src, local)
     return all_ok and push_ok
 
 
@@ -360,10 +529,26 @@ def cmd_run(cfg: Config) -> int:
             return 75
 
         stamp = time.strftime("%Y%m%dT%H%M%S")
+        session = Session(cfg, stamp)
+        attempt = 0
         failed: list[str] = []
-        for src in cfg.sources:
-            if not backup_source(cfg, src, stamp):
-                failed.append(src.name)
+        try:
+            while True:
+                try:
+                    failed = []
+                    for src in cfg.sources:
+                        if not backup_source(cfg, src, stamp, session):
+                            failed.append(src.name)
+                    break
+                except RateLimited as exc:
+                    # Stop the pass and wait. The files uploaded so far are in the manifest, so the
+                    # next try continues where this one stopped.
+                    attempt += 1
+                    wait = rate_limit_wait(attempt)
+                    log.warning("Internxt rate limit (%s). Pass paused, try %d in %d s.", exc, attempt, wait)
+                    wait_polled(session, wait)
+        finally:
+            session.close()
         if failed:
             log.error("Sources with failed uploads: %s", ", ".join(failed))
             return 1

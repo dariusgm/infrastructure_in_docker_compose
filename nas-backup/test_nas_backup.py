@@ -1,6 +1,8 @@
+import dataclasses
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
@@ -16,8 +18,13 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.remote, "internxt")
         self.assertEqual(cfg.dest, "")
         self.assertEqual(cfg.bwlimit, "07:00,80k 23:00,off")
-        self.assertEqual((cfg.transfers, cfg.checkers, cfg.batch), (4, 8, 500))
+        self.assertEqual((cfg.transfers, cfg.checkers, cfg.batch), (1, 1, 500))
         self.assertEqual(cfg.excludes, nb.DEFAULT_EXCLUDES)
+        self.assertEqual(cfg.manifest_push_seconds, 3600)
+
+    def test_negative_manifest_push_interval_rejected(self):
+        with self.assertRaises(nb.ConfigError):
+            nb.load_config({"NAS_BACKUP_SOURCES": "/mnt/a", "NAS_BACKUP_MANIFEST_PUSH_SECONDS": "-1"})
 
     def test_empty_sources_rejected(self):
         with self.assertRaises(nb.ConfigError):
@@ -148,6 +155,49 @@ class ChangedTests(unittest.TestCase):
         self.assertEqual(mf.changed({}, {"gone": (1, 1)}), [])
 
 
+class FakeSession:
+    """Stands in for the rclone remote control. Records every copy. Can fail or rate-limit chosen files."""
+
+    def __init__(self, fail=(), fail_once=(), rate_limit_on=None, remote_manifest=None):
+        self.fail = set(fail)
+        self.fail_once = set(fail_once)
+        self.rate_limit_on = rate_limit_on
+        self.remote_manifest = remote_manifest  # bytes of a manifest "on Internxt", served on fetch
+        self.copies = []  # (dst_fs, dst_remote, size_only)
+        self.proc = SimpleNamespace(pid=0)  # pid 0 is never stopped
+
+    def alive(self):
+        return True
+
+    def start(self):
+        pass
+
+    def close(self):
+        pass
+
+    def copy_file(self, src_fs, src_remote, dst_fs, dst_remote, *, size_only):
+        if not dst_fs.startswith("internxt:") and src_fs.startswith("internxt:"):
+            # fetch of the manifest from Internxt into a local folder
+            if self.remote_manifest is None:
+                raise nb.CallFailed("object not found")
+            Path(dst_fs, dst_remote).write_bytes(self.remote_manifest)
+            return
+        if dst_remote == self.rate_limit_on:
+            raise nb.RateLimited("error code: 1015 (status 429)")
+        if dst_remote in self.fail:
+            raise nb.CallFailed("boom")
+        if dst_remote in self.fail_once:
+            self.fail_once.discard(dst_remote)
+            raise nb.CallFailed("boom once")
+        self.copies.append((dst_fs, dst_remote, size_only))
+
+    def uploaded(self):
+        return sorted(r for _, r, _ in self.copies if not r.startswith("manifest-"))
+
+    def manifest_pushes(self):
+        return [c for c in self.copies if c[1].startswith("manifest-")]
+
+
 class BackupSourceTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -172,107 +222,117 @@ class BackupSourceTests(unittest.TestCase):
         p.write_text(content)
         return p
 
-    def _fake_rclone(self, batch_fail_index=None):
-        """Stands in for rclone. Records every batch's file list and succeeds unless told otherwise."""
-        calls = []
-        counter = {"batch": 0}
-
-        def fake(args):
-            if args[1] == "copyto":
-                return 0
-            if "--files-from-raw" in args:
-                lst = Path(args[args.index("--files-from-raw") + 1])
-                files = lst.read_text().split()
-                calls.append(files)
-                index = counter["batch"]
-                counter["batch"] += 1
-                return 5 if index == batch_fail_index else 0
-            return 0  # full copy
-        return fake, calls
-
-    def test_first_run_full_check_then_manifest(self):
+    def test_first_run_uploads_size_only_and_writes_manifest(self):
         self._write("a.jpg", "aaa")
         self._write("b/c.jpg", "cc")
-        fake, calls = self._fake_rclone()
-        with mock.patch.object(nb, "run_rclone", side_effect=fake) as rc:
-            self.assertTrue(nb.backup_source(self.cfg, self.src, "T1"))
-        batches = [c.args[0] for c in rc.call_args_list if "--files-from-raw" in c.args[0]]
-        self.assertTrue(batches)
-        for cmd in batches:
-            self.assertIn("--size-only", cmd)
-            self.assertNotIn("--no-check-dest", cmd)
-        saved = mf.load(nb.manifest_path(self.cfg, self.src))
-        self.assertEqual(set(saved), {"a.jpg", "b/c.jpg"})
+        session = FakeSession()
+        self.assertTrue(nb.backup_source(self.cfg, self.src, "T1", session))
+        self.assertEqual(session.uploaded(), ["a.jpg", "b/c.jpg"])
+        self.assertTrue(all(size_only for _, r, size_only in session.copies if not r.startswith("manifest-")))
+        self.assertEqual(set(mf.load(nb.manifest_path(self.cfg, self.src))), {"a.jpg", "b/c.jpg"})
 
-    def test_incremental_uploads_only_changed_files_in_batches(self):
-        a = self._write("a.jpg", "aaa")
-        b = self._write("b.jpg", "bbb")
+    def test_manifest_push_is_not_size_only(self):
+        self._write("a.jpg", "a")
+        session = FakeSession()
+        nb.backup_source(self.cfg, self.src, "T1", session)
+        pushes = session.manifest_pushes()
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(pushes[0][1], "manifest-photos.json.gz")
+        self.assertFalse(pushes[0][2])
+
+    def test_incremental_uploads_only_changed_files(self):
+        self._write("a.jpg", "aaa")
+        self._write("b.jpg", "bbb")
         self._write("c.jpg", "ccc")
-        self._write("d.jpg", "ddd")
-        self._write("e.jpg", "eee")
-        # Manifest from an earlier run that knew a, b, c, d but not e.
         current = mf.scan(self.nas, mf.Excluder(self.cfg.excludes))
-        base = {k: v for k, v in current.items() if k != "e.jpg"}
+        base = {k: v for k, v in current.items() if k != "c.jpg"}
         base["b.jpg"] = (3, 0)  # b changed since then
         mf.save(nb.manifest_path(self.cfg, self.src), "photos", base)
-
-        fake, calls = self._fake_rclone()
-        with mock.patch.object(nb, "run_rclone", side_effect=fake):
-            self.assertTrue(nb.backup_source(self.cfg, self.src, "T2"))
-        uploaded = sorted(f for batch in calls for f in batch)
-        self.assertEqual(uploaded, ["b.jpg", "e.jpg"])
-        self.assertEqual(len(calls), 1)  # two files, batch size 2
+        session = FakeSession()
+        self.assertTrue(nb.backup_source(self.cfg, self.src, "T2", session))
+        self.assertEqual(session.uploaded(), ["b.jpg", "c.jpg"])
         self.assertEqual(mf.load(nb.manifest_path(self.cfg, self.src))["b.jpg"], current["b.jpg"])
 
-    def test_batches_split_by_batch_size(self):
-        for i in range(5):
-            self._write(f"f{i}.jpg", "x")
-        mf.save(nb.manifest_path(self.cfg, self.src), "photos", {})
-        fake, calls = self._fake_rclone()
-        with mock.patch.object(nb, "run_rclone", side_effect=fake):
-            nb.backup_source(self.cfg, self.src, "T3")
-        self.assertEqual([len(c) for c in calls], [2, 2, 1])
-
-    def test_failed_batch_is_not_recorded_and_retried_next_time(self):
+    def test_failed_file_stays_pending_and_is_uploaded_next_time(self):
         for i in range(4):
             self._write(f"f{i}.jpg", "x")
         mf.save(nb.manifest_path(self.cfg, self.src), "photos", {})
-        fake, calls = self._fake_rclone(batch_fail_index=0)
-        with mock.patch.object(nb, "run_rclone", side_effect=fake):
-            self.assertFalse(nb.backup_source(self.cfg, self.src, "T4"))
+        session = FakeSession(fail={"f0.jpg"})
+        self.assertFalse(nb.backup_source(self.cfg, self.src, "T4", session))
         recorded = mf.load(nb.manifest_path(self.cfg, self.src))
-        self.assertEqual(set(recorded), {"f2.jpg", "f3.jpg"})  # batch 0 (f0, f1) stays pending
+        self.assertEqual(set(recorded), {"f1.jpg", "f2.jpg", "f3.jpg"})
 
-        # Next run: only the failed files are uploaded again.
-        fake2, calls2 = self._fake_rclone()
-        with mock.patch.object(nb, "run_rclone", side_effect=fake2):
-            self.assertTrue(nb.backup_source(self.cfg, self.src, "T5"))
-        self.assertEqual(sorted(f for c in calls2 for f in c), ["f0.jpg", "f1.jpg"])
+        session2 = FakeSession()
+        self.assertTrue(nb.backup_source(self.cfg, self.src, "T5", session2))
+        self.assertEqual(session2.uploaded(), ["f0.jpg"])
+
+    def test_rate_limit_stops_the_folder_and_keeps_finished_files(self):
+        for i in range(4):
+            self._write(f"f{i}.jpg", "x")
+        mf.save(nb.manifest_path(self.cfg, self.src), "photos", {})
+        session = FakeSession(rate_limit_on="f2.jpg")
+        with self.assertRaises(nb.RateLimited):
+            nb.backup_source(self.cfg, self.src, "T6", session)
+        self.assertEqual(set(mf.load(nb.manifest_path(self.cfg, self.src))), {"f0.jpg", "f1.jpg"})
+
+        session2 = FakeSession()
+        self.assertTrue(nb.backup_source(self.cfg, self.src, "T7", session2))
+        self.assertEqual(session2.uploaded(), ["f2.jpg", "f3.jpg"])
 
     def test_manifest_is_pushed_at_end(self):
         self._write("a.jpg", "a")
         mf.save(nb.manifest_path(self.cfg, self.src), "photos", {})
-        fake, _ = self._fake_rclone()
-        with mock.patch.object(nb, "run_rclone", side_effect=fake) as rc:
-            nb.backup_source(self.cfg, self.src, "T6")
-        pushes = [c.args[0] for c in rc.call_args_list if c.args[0][1] == "copyto"]
-        self.assertEqual(len(pushes), 1)
-        self.assertEqual(pushes[0][3], "internxt:manifest-photos.json.gz")
+        session = FakeSession()
+        nb.backup_source(self.cfg, self.src, "T8", session)
+        self.assertEqual(len(session.manifest_pushes()), 1)
+
+    def test_manifest_is_pushed_during_run_when_interval_has_passed(self):
+        for i in range(5):
+            self._write(f"f{i}.jpg", "x")
+        mf.save(nb.manifest_path(self.cfg, self.src), "photos", {})
+        self.cfg = dataclasses.replace(self.cfg, manifest_push_seconds=0)  # push after every batch
+        session = FakeSession()
+        nb.backup_source(self.cfg, self.src, "T9", session)
+        self.assertEqual(len(session.manifest_pushes()), 3 + 1)  # batches of 2, 2, 1, plus the final push
+
+    def test_failed_periodic_push_does_not_stop_the_run(self):
+        for i in range(4):
+            self._write(f"f{i}.jpg", "x")
+        mf.save(nb.manifest_path(self.cfg, self.src), "photos", {})
+        self.cfg = dataclasses.replace(self.cfg, manifest_push_seconds=0)
+        session = FakeSession(fail_once={"manifest-photos.json.gz"})
+        self.assertTrue(nb.backup_source(self.cfg, self.src, "T10", session))
+        self.assertEqual(session.uploaded(), ["f0.jpg", "f1.jpg", "f2.jpg", "f3.jpg"])
 
     def test_manifest_fetched_from_remote_when_local_missing(self):
-        self._write("a.jpg", "a")
-        remote_base = {"a.jpg": (1, os.stat(self.nas / "a.jpg").st_mtime_ns)}
+        self._write("a.jpg", "aaa")
+        payload = self.root / "remote.json.gz"
+        mf.save(payload, "photos", mf.scan(self.nas, mf.Excluder(self.cfg.excludes)))  # what Internxt has
+        session = FakeSession(remote_manifest=payload.read_bytes())
+        self.assertTrue(nb.backup_source(self.cfg, self.src, "T11", session))
+        self.assertEqual(session.uploaded(), [])  # a.jpg is already recorded as uploaded
 
-        def fake(args):
-            if args[1] == "copyto" and args[2].startswith("internxt:"):
-                mf.save(Path(args[3]), "photos", remote_base)  # pretend the download worked
-                return 0
-            return 0
-        with mock.patch.object(nb, "run_rclone", side_effect=fake) as rc:
-            self.assertTrue(nb.backup_source(self.cfg, self.src, "T7"))
-        # The file is unchanged relative to the fetched manifest, so no batch upload happened.
-        batch_calls = [c for c in rc.call_args_list if "--files-from-raw" in c.args[0]]
-        self.assertEqual(batch_calls, [])
+
+class RateLimitBackoffTests(unittest.TestCase):
+    def test_first_wait_is_one_minute_plus_jitter(self):
+        self.assertEqual(nb.rate_limit_wait(1, rng=mock.Mock(uniform=lambda a, b: b)), 120)
+        self.assertEqual(nb.rate_limit_wait(1, rng=mock.Mock(uniform=lambda a, b: a)), 60)
+
+    def test_exponential_then_capped_at_eight_minutes(self):
+        no_jitter = mock.Mock(uniform=lambda a, b: a)
+        self.assertEqual([nb.rate_limit_wait(n, rng=no_jitter) for n in (1, 2, 3, 4, 5, 9)],
+                         [60, 120, 240, 480, 480, 480])
+
+    def test_jitter_is_at_most_one_minute(self):
+        for n in range(1, 10):
+            wait = nb.rate_limit_wait(n)
+            base = min(60 * 2 ** (n - 1), 480)
+            self.assertGreaterEqual(wait, base)
+            self.assertLessEqual(wait, base + 60)
+
+    def test_rate_limit_text_detected(self):
+        self.assertIsNotNone(nb._RATE_LIMIT.search("refresh token: error code: 1015 (status 429)"))
+        self.assertIsNone(nb._RATE_LIMIT.search("object not found"))
 
 
 class LoopTests(unittest.TestCase):

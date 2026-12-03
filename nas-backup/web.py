@@ -63,7 +63,7 @@ PAGE = """<!doctype html>
       {% for row in schedule_rows %}
       <tr>
         <td><input type="time" name="time" value="{{ row.time }}" required></td>
-        <td><input type="number" name="mbit" min="0" max="{{ max_mbit }}" step="0.1" value="{{ row.mbit }}" placeholder="unlimited"></td>
+        <td><input type="text" inputmode="decimal" name="mbit" pattern="[0-9]*[.,]?[0-9]*" value="{{ row.mbit }}" placeholder="unlimited" title="Mbit/s, e.g. 0.6"></td>
       </tr>
       {% endfor %}
     </table>
@@ -73,7 +73,7 @@ PAGE = """<!doctype html>
     <button type="submit">Reset schedule to default</button>
   </form>
   <form method="post" action="{{ url_for('speed') }}">
-    <label>Speed in Mbit/s <input type="number" name="mbit" min="0" max="{{ max_mbit }}" step="0.1" value="0.6" required></label>
+    <label>Speed in Mbit/s <input type="text" inputmode="decimal" name="mbit" pattern="[0-9]*[.,]?[0-9]*" value="0.6" title="Mbit/s, e.g. 0.6. Maximum {{ max_mbit }}" required></label>
     <label>for <input type="number" name="minutes" min="1" max="1440" step="1" value="60" required> minutes</label>
     <button type="submit">Set</button>
   </form>
