@@ -1,16 +1,18 @@
-"""Scan from the Brother MFC-L2710DW over the network (eSCL) into the scan inbox.
+"""Scan from the Brother MFC-L2710DW over the network (eSCL). Used by web.py.
 
-Used by web.py (the scan page). The scanner does not push scans anywhere on this model, so the server
-asks for them. bridge.py then moves the finished files to the Paperless consume folder.
+This module only asks the scanner for pages and returns the raw JPEG bytes. The pages go into the scan
+batch (batch.py), where they are analysed, previewed, arranged and sent to Paperless.
 
-Every run works in a job directory below SCAN_JOBS (a temp directory). The PDFs are written there first,
-then moved into the inbox, and the job directory is removed. Before each new run, job directories that
-are older than JOB_MAX_AGE are removed. If any are still there after that, the run is refused: that
-means something went wrong earlier.
+The scanner does not push scans anywhere on this model, so the server asks for them.
+
+Every pass works in a job directory below SCAN_JOBS. Only a two-sided feeder scan keeps a job directory:
+the fronts wait there until the stack is turned over and the backs are scanned. Old job directories are
+removed before each run; if any are still there after that, the run is refused.
 
 Duplex: the feeder is single sided. Two sided documents are scanned in two passes. The fronts are
 scanned first, the stack is turned over and put back in reverse order, and the backs are scanned. The
-pages are then interleaved: front 1, back 1, front 2, back 2, ...
+pages are then interleaved: front 1, back 1, front 2, back 2, ... The flatbed is not duplexed: a two
+sided flatbed document is scanned one side at a time (each side is one page in the batch).
 
 What was tested (2026-12-02), so the settings are not guesses:
 - Feeder: InputSource "Feeder" in the pwg namespace, height 4200 (355.6 mm, the feeder maximum from
@@ -18,14 +20,10 @@ What was tested (2026-12-02), so the settings are not guesses:
   logging proxy). With InputSource in the scan namespace, the printer ignored the source and scanned the
   glass instead, so the namespace matters.
 - The feeder reports only AdfSimplexInputCaps, so the device has no duplex feeder.
-- Flatbed: InputSource "Platen", height 3507 (A4). Produces real pages.
-- Blank pages (almost no dark pixels) are dropped. Handwriting gives about 1.8 % dark pixels, an empty
-  page about 0 %. Average brightness is not used: a sheet with a little text is still about 251 of 255.
-- Colour: the scanner accepts RGB24 for both sources. A colour scan with no colour in it is converted
-  to grayscale.
+- Flatbed: InputSource "Platen", height 3507 (A4). Produces real pages. The scan area is always A4.
+- Colour: the scanner accepts RGB24 for both sources.
 """
 
-import io
 import json
 import logging
 import os
@@ -36,9 +34,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-
-from PIL import Image
-from pypdf import PdfWriter
 
 log = logging.getLogger("scan")
 
@@ -52,11 +47,6 @@ PAGE_BUSY_RETRIES = 20
 PAGE_BUSY_WAIT = 3
 PAGE_TIMEOUT = 120
 JOB_MAX_AGE = 3600  # seconds
-
-# A page counts as blank when fewer than this share of its pixels is dark.
-BLANK_DARK_SHARE = 0.002
-# A colour scan counts as coloured when the mean saturation is above this value (0-255).
-COLOUR_SATURATION = 8
 
 SOURCE_SETTINGS = {
     "feeder": {"input": "Feeder", "height": 4200},
@@ -93,7 +83,7 @@ class ScannerError(Exception):
     pass
 
 
-# --- temp job directories -------------------------------------------------------------------------
+# --- job directories (two-sided feeder scans only) ----------------------------------------------
 
 def clean_old_jobs(now=None):
     """Remove job directories older than JOB_MAX_AGE. Raises ScannerError if old ones are still there,
@@ -235,23 +225,16 @@ def run_pass(source, color):
         delete_job(job)
 
 
-# --- pages ---------------------------------------------------------------------------------------
-
-def _pixels(image):
-    return image.get_flattened_data() if hasattr(image, "get_flattened_data") else image.getdata()
-
-
-def is_blank(image):
-    """True when the page has (almost) no dark pixels: an empty glass or a blank back side."""
-    grey = image.convert("L")
-    dark = sum(1 for v in _pixels(grey) if v < 200)
-    return dark / (grey.size[0] * grey.size[1]) < BLANK_DARK_SHARE
-
-
-def has_colour(image):
-    saturation = image.convert("HSV").split()[1]
-    values = _pixels(saturation)
-    return sum(values) / (saturation.size[0] * saturation.size[1]) > COLOUR_SATURATION
+def choose_source(source):
+    """Resolve "auto", "feeder" or "flatbed" to the source to scan from. Raises ScannerError."""
+    if source not in ("auto", *SOURCE_SETTINGS):
+        raise ScannerError(f"unknown source {source}")
+    paper = feeder_has_paper()
+    if source == "auto":
+        return "feeder" if paper else "flatbed"
+    if source == "feeder" and not paper:
+        raise ScannerError("no paper in the document feeder")
+    return source
 
 
 def interleave(fronts, backs):
@@ -269,108 +252,29 @@ def interleave(fronts, backs):
     return pages
 
 
-def finish(pages, color, per_page, source):
-    """Turn raw page bytes into PDFs in the inbox. Blank pages are dropped first. The file name carries
-    the source ("feeder" or "flatbed"), so Paperless shows where a document came from.
+# --- public entry points -------------------------------------------------------------------------
 
-    Memory: a page is decoded only while it is checked or written, never all pages at once. The container
-    has a 256 MB limit, and a full page is about 32 MB in RGB.
-    """
-    keep = []
-    any_colour = False
-    blank_dropped = 0
-    for data in pages:
-        with Image.open(io.BytesIO(data)) as image:
-            # Blank and colour checks at 1/8 scale: JPEG decodes that size cheaply, and the checks do not
-            # need full resolution.
-            image.draft("RGB", (image.size[0] // 8, image.size[1] // 8))
-            small = image.convert("RGB")
-            if is_blank(small):
-                blank_dropped += 1
-                continue
-            if color == "colour" and has_colour(small):
-                any_colour = True
-        keep.append(data)
-    if not keep:
-        raise ScannerError("the scan is blank, nothing delivered")
-    grey = color == "gray" or not any_colour
-
-    stamp = time.strftime("scan-%Y%m%d-%H%M%S") + f"-{source}"
-    work = new_job({"stage": "writing", "created": stamp})
-    try:
-        page_pdfs = []
-        for number, data in enumerate(keep, start=1):
-            with Image.open(io.BytesIO(data)) as image:
-                page = image.convert("L" if grey else "RGB")
-                path = os.path.join(work, f"page-{number:03d}.pdf")
-                page.save(path, "PDF", resolution=float(RESOLUTION))
-                page.close()
-            page_pdfs.append(path)
-
-        groups = [[path] for path in page_pdfs] if per_page else [page_pdfs]
-        files = []
-        for number, group in enumerate(groups, start=1):
-            suffix = f"-p{number}" if per_page else ""
-            name = f"{stamp}{suffix}.pdf"
-            out = os.path.join(work, "out-" + name)
-            if len(group) == 1:
-                shutil.copyfile(group[0], out)
-            else:
-                writer = PdfWriter()
-                for path in group:
-                    writer.append(path)
-                with open(out, "wb") as f:
-                    writer.write(f)
-                writer.close()
-            target = os.path.join(INBOX, name)
-            shutil.move(out, target)
-            files.append(target)
-    finally:
-        remove_job(work)
-    log.info("wrote %d file(s), %d page(s), %d blank dropped", len(files), len(keep), blank_dropped)
-    return {"files": files, "pages": len(keep), "blank_dropped": blank_dropped, "source": source}
-
-
-def check_choices(source, color):
-    if source not in ("auto", *SOURCE_SETTINGS):
-        raise ScannerError(f"unknown source {source}")
+def check_colour(color):
     if color not in COLOR_MODES:
         raise ScannerError(f"unknown colour setting {color}")
 
 
-def resolve_source(source, paper):
-    if source == "auto":
-        return "feeder" if paper else "flatbed"
-    if source == "feeder" and not paper:
-        raise ScannerError("no paper in the document feeder")
-    return source
-
-
-# --- public entry points -------------------------------------------------------------------------
-
-def scan(source="auto", color="gray", per_page=False):
-    """One pass, one or more PDFs. Returns a dict (files, pages, blank_dropped, source).
-
-    source: "auto" (feeder if it holds paper, else flatbed), "feeder" or "flatbed".
-    color: "gray" or "colour". per_page: one PDF per page instead of one PDF for all pages.
-    """
-    check_choices(source, color)
+def scan_once(source="auto", color="gray"):
+    """One pass through the chosen source. Returns (source used, list of raw JPEG pages)."""
+    check_colour(color)
     with scan_lock:
         clean_old_jobs()
-        paper = feeder_has_paper()
-        source = resolve_source(source, paper)
-        log.info("scan from %s, %s, %s", source, color, "one file per page" if per_page else "one document")
-        pages = run_pass(source, color)
-        result = finish(pages, color, per_page, source)
-        return result
+        resolved = choose_source(source)
+        log.info("scan from %s, %s", resolved, color)
+        return resolved, run_pass(resolved, color)
 
 
 def duplex_front(color="gray"):
-    """Duplex, first pass: scan the fronts from the feeder and keep them in a job directory.
+    """Two sided feeder scan, first pass: scan the fronts and keep them in a job directory.
 
     Returns the job directory name and the number of front pages. Call duplex_back() with it next.
     """
-    check_choices("feeder", color)
+    check_colour(color)
     with scan_lock:
         clean_old_jobs()
         if not feeder_has_paper():
@@ -383,25 +287,21 @@ def duplex_front(color="gray"):
         return os.path.basename(job), len(fronts)
 
 
-def duplex_back(job_name, per_page=False):
-    """Duplex, second pass: scan the backs and write the interleaved document.
+def duplex_back(job_name):
+    """Two sided feeder scan, second pass: scan the backs. Returns the interleaved raw pages in order.
 
-    Raises ScannerError (and removes the job) when the page counts differ.
+    The job directory is always removed. Raises ScannerError when the page counts differ.
     """
     path = os.path.join(JOBS, job_name)
     with scan_lock:
         clean_old_jobs()
         if not os.path.isdir(path):
             raise ScannerError("the front pass is gone (too old or cancelled), start again")
-        meta = read_job(path)
         try:
             if not feeder_has_paper():
                 raise ScannerError("no paper in the document feeder for the back pass")
-            backs = run_pass("feeder", meta["color"])
-            fronts = load_pages(path, "front")
-            pages = interleave(fronts, backs)
-            result = finish(pages, meta["color"], per_page, "feeder")
-            return result
+            backs = run_pass("feeder", read_job(path)["color"])
+            return interleave(load_pages(path, "front"), backs)
         finally:
             remove_job(path)
 
@@ -410,39 +310,3 @@ def duplex_cancel(job_name):
     path = os.path.join(JOBS, job_name)
     if os.path.isdir(path):
         remove_job(path)
-
-
-
-def flatbed_front(color="gray"):
-    """Two sides on the flatbed, one sheet: scan the front and keep it in a job directory.
-
-    Returns the job directory name. Call flatbed_back() with it after the sheet is turned over.
-    """
-    check_choices("flatbed", color)
-    with scan_lock:
-        clean_old_jobs()
-        pages = run_pass("flatbed", color)
-        if len(pages) != 1:
-            raise ScannerError(f"the glass returned {len(pages)} pages, expected 1")
-        job = new_job({"stage": "flatbed-front", "color": color})
-        save_pages(job, "front", pages)
-        return os.path.basename(job)
-
-
-def flatbed_back(job_name, per_page=False):
-    """Two sides on the flatbed, second scan: scan the back and write front and back as one sheet."""
-    path = os.path.join(JOBS, job_name)
-    with scan_lock:
-        clean_old_jobs()
-        if not os.path.isdir(path):
-            raise ScannerError("the front side is gone (too old or cancelled), start again")
-        meta = read_job(path)
-        try:
-            backs = run_pass("flatbed", meta["color"])
-            if len(backs) != 1:
-                raise ScannerError(f"the glass returned {len(backs)} pages, expected 1")
-            fronts = load_pages(path, "front")
-            result = finish(fronts + backs, meta["color"], per_page, "flatbed")
-            return result
-        finally:
-            remove_job(path)

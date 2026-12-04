@@ -2,12 +2,19 @@
 
 Scans from the Brother MFC-L2710DW (document feeder and flatbed) go to Paperless. The printer has no
 network folder or FTP destination on this model (checked on the panel and in the web UI, firmware ZJ),
-so the server pulls the scans over the network with eSCL, the protocol behind AirScan. Three parts:
+so the server pulls the scans over the network with eSCL, the protocol behind AirScan.
+
+Scanned pages are collected in a **batch** first. You see every page as a preview, arrange the pages into
+documents by drag and drop, and only then send each document to Paperless. Nothing is sent automatically.
+
+Four parts:
 
 | Part | What it does |
 | --- | --- |
-| `pull_scan.py` | Library. Asks the scanner for pages, checks and merges them, writes PDFs into the inbox. |
-| `web.py` | The scan page (Flask, served by gunicorn). Options, background scans, two-sided scans, `/health`. |
+| `pull_scan.py` | Asks the scanner for pages (eSCL). Returns the raw page images. |
+| `pages.py` | Image work: blank and colour detection, the crop box, thumbnails, PDF output. |
+| `batch.py` | The batch: pages and documents kept in staging until they are sent. Sending writes a PDF into the inbox. |
+| `web.py` + `static/` | The scan page (Flask, served by gunicorn): scan controls, preview, drag and drop. |
 | `bridge.py` | Runs all the time. Moves each settled file from the inbox to the Paperless consume folder. |
 
 Paperless then imports the files as usual (see `paperless/README.md`).
@@ -67,13 +74,10 @@ One image for `scan-bridge` and `scan-web`. The entry point is `bridge.py`. `sca
 
 ```dockerfile
 FROM python:3.11-slim-trixie
-ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-RUN pip install "pillow==13.0.0" "pypdf==7.2.0" "flask==3.1.3" "gunicorn==27.0.1" && pip check
-RUN groupadd --gid 1000 scanbridge \
-    && useradd --uid 1000 --gid scanbridge --no-create-home --shell /usr/sbin/nologin scanbridge
-COPY bridge.py pull_scan.py web.py /opt/scan-bridge/
-WORKDIR /opt/scan-bridge
-USER scanbridge
+...
+COPY bridge.py pull_scan.py pages.py batch.py web.py /opt/scan-bridge/
+COPY static /opt/scan-bridge/static
+...
 ENTRYPOINT ["python", "/opt/scan-bridge/bridge.py"]
 ```
 
@@ -81,55 +85,30 @@ UID 1000 is the UID Paperless writes with, so the files on the share keep the sa
 
 ### `compose.yaml`
 
-Four services are new or changed:
-
-- `scan-bridge-init`: one-off. Gives the inbox to UID 1000, like `laya-init`.
-- `scan-bridge`: runs `bridge.py`. No published port.
-- `scan-web`: runs gunicorn with `web:app`. Same image as `scan-bridge`, `entrypoint: []`, memory limit
-  256 MB, healthcheck on `/health`, read-only root file system with `/tmp` as tmpfs.
-- `buchindex-web`: now depends on `scan-web` and publishes `${HOST_IP}:8087:8087`.
+- `scan-bridge-init`: one-off. Gives the inbox and the staging folder to UID 1000.
+- `scan-bridge`: runs `bridge.py`. No published port. Unchanged.
+- `scan-web`: runs gunicorn with `web:app`. Same image, `entrypoint: []`, memory limit 256 MB, healthcheck
+  on `/health`, read-only root file system with `/tmp` as tmpfs. Two volumes: the inbox and the staging
+  folder (`SCAN_STAGING=/var/spool/scan-staging`).
+- `buchindex-web`: depends on `scan-web` and publishes `${HOST_IP}:8087:8087`.
 
 ```yaml
   scan-bridge-init:
-    image: docker.io/library/busybox:1.37.0
-    restart: "no"
-    logging: *logging
-    command: ["sh", "-c", "chown -R 1000:1000 /inbox"]
+    command: ["sh", "-c", "chown -R 1000:1000 /inbox /staging"]
     volumes:
       - ${DATA_DIR}/scan-bridge/inbox:/inbox
+      - ${DATA_DIR}/scan-bridge/staging:/staging
 
   scan-web:
-    build: ./scan-bridge
-    image: infrastructure-scan-bridge
-    entrypoint: []
-    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "web:app"]
-    depends_on:
-      scan-bridge-init:
-        condition: service_completed_successfully
-    restart: unless-stopped
-    logging: *logging
-    user: "1000:1000"
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    read_only: true
-    tmpfs: [/tmp]
-    mem_limit: 256m
-    pids_limit: 64
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
+    ...
     environment:
       SCANNER_URL: ${SCANNER_URL:-http://192.168.178.60}
-      HOME: /tmp          # gunicorn writes a control socket to HOME; the root file system is read-only
+      SCAN_STAGING: /var/spool/scan-staging
+      HOME: /tmp
     volumes:
       - ${DATA_DIR}/scan-bridge/inbox:/var/spool/scan-bridge
+      - ${DATA_DIR}/scan-bridge/staging:/var/spool/scan-staging
 ```
-
-`scan-bridge` is the same, with `command` left to the image default (`bridge.py`), `mem_limit: 128m`
-and no `HOME` override.
 
 ### `buchindex-web/nginx.conf`
 
@@ -163,56 +142,98 @@ server {
 
 ## Using the scan page
 
-Open the page on port 8087. Choices:
+Open the page on port 8087.
+
+### Scan controls
 
 - **Source:** *Automatic* (default) uses the feeder if it holds paper, else the flatbed. *Document feeder*
   and *Flatbed* force one source.
-- **Sides:** *One side* (default) or *Two sides*.
-- **Colour:** *Grayscale* (default) or *Colour*. A colour scan without any colour is converted to grayscale.
-- **Output:** *One document for all pages* (default) or *One document per page*.
+- **Sides:** *One side* (default) or *Two sides*. Two sides applies to the feeder only (see below).
+- **Colour:** *Grayscale* (default) or *Colour*. A colour scan without any colour is kept in grayscale.
+- **Start a new document with this scan:** off by default. Without it, the pages go to the last document
+  of the batch. With it, they start a new one.
 
-Press **Scan**. The page refreshes every 5 seconds while a scan runs. Only one scan runs at a time.
+Press **Scan**. The page refreshes while a scan runs. Only one scan runs at a time.
 
-### Feeder (document feeder)
+### Feeder
 
 - Load the pages face up and push them in until the feeder takes them. The page shows "document feeder
   has paper" when it is ready.
-- The feeder is single sided. For two sides, the page scans all fronts first. Then turn the stack over,
+- Pages from the feeder are added to the batch in one go.
+- **Two sides:** the feeder is single sided. The page scans all fronts first. Then turn the stack over,
   put it back in **reverse** order, load it, and press **Continue**. The backs are interleaved with the
   fronts (front 1, back 1, front 2, back 2 ...).
 
 ### Flatbed
 
-- Face down on the glass, lid closed.
-- Two sides: one sheet only. Scan the front, turn the sheet over on the glass, press **Continue**. The
-  result is one document with the front first, then the back.
+- Face down on the glass, lid closed. **One page per scan.** Place the next page and press Scan again.
+  Stapled documents work this way: every page is scanned separately.
+- Two sides on the flatbed: scan the front, turn the sheet over on the glass, scan again. Both sides are
+  two pages in the batch, and you put them in order.
+- The scan area is always A4. The page is cropped afterwards (see below).
 
-### Output
+### The batch
 
-- The file names carry the source: `scan-20261202-192725-feeder.pdf` (one document) or
-  `scan-20261202-192725-feeder-p3.pdf` (one document per page). Paperless titles show the same name.
-- Blank pages are dropped and counted in the message. If nothing is left, nothing is delivered.
+Every scanned page appears as a preview, in the order it was scanned. Pages are grouped into
+**documents**, each with a title.
+
+- **Drag and drop:** drag a page onto another page to put it in front of that page (in the same or
+  another document). Drag it onto the empty part of a document to add it at the end. Drag it onto
+  **New document** to split it off into its own document.
+- **Touch screens:** each page has ◀ and ▶ buttons (move within the document) and a "Move to…" menu
+  (another document or a new one).
+- **Include:** a page is sent when its *include* box is ticked. Blank pages are shown with a *blank*
+  badge and are not included. Tick *include* to keep one anyway.
+- **Crop:** pages are cropped to their content by default (see below). Untick *crop* to keep the full
+  A4 page of that scan.
+- **✕:** removes a page from the batch.
+- **Title:** the name of the document. It becomes the file name in Paperless (without the timestamp,
+  which the bridge adds). Spaces and other characters are replaced with `_`.
+- **Send to Paperless:** writes the document's included pages as one PDF into the inbox, then removes
+  the document from the batch. The button is disabled when no page is included.
+- **Discard document:** removes the document and its pages without sending.
+
+Nothing is sent until you press a send button. Sent documents are not kept.
+
+### Cropping
+
+Each page is trimmed to its content: the bounding box of everything darker than a light grey, plus a
+margin of 5 mm. An A5 sheet on the glass therefore becomes an A5 page in the PDF, and a full A4 page stays
+A4. The crop uses the real resolution (300 dpi), so the size is correct.
+
+Limits of the crop:
+
+- It assumes the scanner lid behind the page is white (the Brother's lid is).
+- It follows the ink, not the paper. A sheet whose last few centimetres are empty is trimmed at its last
+  ink plus the margin.
+- It does not straighten a sheet that was placed crooked on the glass.
 
 ### Messages
 
 | Message | Meaning |
 | --- | --- |
-| `Done: N page(s) from the feeder ...` | Files are in the inbox and will be delivered within about a minute. |
+| `Done: N page(s) from the feeder added to the batch.` | The pages are in the batch. Check the preview. |
+| `... N blank page(s) marked and not included.` | Blank pages are shown but not sent. Tick *include* to keep one. |
+| `Sent <file> to Paperless with N page(s).` | The PDF is in the inbox and will be imported within about a minute. |
 | `Not scanned: no paper in the document feeder` | Load the pages, then scan again. |
-| `Not scanned: the scan is blank, nothing delivered` | Every page was blank. Check the side and the glass. |
 | `Not scanned: scanner not reachable` | The printer does not answer on `SCANNER_URL`. |
 | `Not scanned: old scan data could not be removed, scanning refused` | See "Temp jobs" below. |
+| `Not added: ...` | The batch refused the change, for example an empty title or a document with no pages to send. |
 
-## Temp jobs
+## Staging and temp jobs
 
-- Each scan works in a job directory below `/tmp/scan-jobs` (tmpfs, inside the container). PDFs are
-  written there, moved into the inbox, and the job directory is removed.
-- Two-sided scans keep the first side in a job directory until the second side is scanned, or until
-  **Cancel** is pressed.
-- Before every scan, job directories older than one hour are removed. If one cannot be removed, the scan
-  is refused and the page says so. That means something went wrong earlier. Check the container log.
-- Restarting `scan-web` drops a pending two-sided scan from memory. Its job directory is removed later by
-  the cleanup.
+- **Batch:** `SCAN_STAGING` (`${DATA_DIR}/scan-bridge/staging`, a real disk folder). It holds `batch.json`
+  (the documents and page settings) and `pages/` (one raw scan and one preview per page). It survives a
+  restart of `scan-web`.
+- **Old batches:** a batch that has not been changed for 24 hours is removed when the next scan starts. The
+  log says so. Send or discard documents before that.
+- **Sending:** the PDF is written into `inbox/.partial/` and moved into the inbox in one step, so the bridge
+  never sees a half-written file. A document that fails to send stays in the batch.
+- **Two-sided feeder scans:** the fronts are kept in a job directory below `/tmp/scan-jobs` (tmpfs) until
+  the backs are scanned, or until **Cancel** is pressed. Restarting `scan-web` drops a pending two-sided
+  scan from memory; its job directory is removed later.
+- **Before every scan:** job directories older than one hour are removed. If one cannot be removed, the
+  scan is refused and the page says so. Check the container log.
 
 ## Health check
 
@@ -228,8 +249,27 @@ Press **Scan**. The page refreshes every 5 seconds while a scan runs. Only one s
 - The compose healthcheck calls this endpoint every 30 seconds. `docker compose ps` shows `healthy` or
   `unhealthy`.
 
-Memory notes: a full-size A4 page is about 32 MB in RGB. Pages are written one at a time, and the blank
-and colour checks run at 1/8 scale, so 20 full-size pages peak at about 135 MB.
+Memory notes: a page is decoded at full size only while it is written into a PDF, one page at a time. The
+blank, colour and crop checks and the previews run at 1/8 scale. A full A4 page is about 32 MB in RGB.
+
+## API (used by the scan page)
+
+The page calls these routes with JSON. Each request that changes something must send the header
+`X-Requested-With: scan-page`; without it the server answers 403.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/state` | Busy flag, message, pending two-sided scan, scanner line, documents with their pages. |
+| `POST /api/scan` | `{source, sides, color, new_document}`. Starts a scan in the background. |
+| `POST /api/scan/continue`, `POST /api/scan/cancel` | The back pass of a two-sided feeder scan, or cancel it. |
+| `GET /api/page/<id>/thumb` | The preview of a page (JPEG). |
+| `POST /api/page/<id>/update` | `{crop}` or `{include}`. |
+| `POST /api/page/<id>/move` | `{document, before}`. `document` is a document id or `"new"`. |
+| `POST /api/page/<id>/discard` | Removes a page. |
+| `POST /api/document` | Creates an empty document at the end. |
+| `POST /api/document/<id>/title` | `{title}`. |
+| `POST /api/document/<id>/send` | Sends the document to the inbox. |
+| `POST /api/document/<id>/delete` | Discards the document and its pages. |
 
 ## Checks
 
@@ -239,6 +279,7 @@ docker compose exec -T scan-web python -c "import urllib.request as u; print(u.u
 docker compose logs --tail 40 scan-web                      # scan progress and failures
 docker compose logs --tail 30 scan-bridge                   # delivered and rejected files
 docker compose exec -T scan-bridge ls -la /var/spool/scan-bridge   # files still waiting
+docker compose exec -T scan-web ls -la /var/spool/scan-staging     # batch.json and pages/
 findmnt /mnt/paperless-consume                             # the NAS share must be mounted
 ```
 
@@ -250,25 +291,36 @@ findmnt /mnt/paperless-consume                             # the NAS share must 
   pwg namespace as `Feeder`. A `scan:` namespace or the value `ADF` is ignored by the printer, which then
   scans the glass. The current code is correct; check it after changes to `SCAN_TEMPLATE`.
 - **Scan stopped with no message, `scan-web` restarted:** the container was killed for memory. Look at
-  `/health` (`oom_kill`). Load fewer pages per run or check the image size.
-- **Files in the inbox but not in Paperless:** `docker compose logs paperless` shows consumption. Paperless
-  imports the files a few at a time (OCR takes about 10 seconds per page).
+  `/health` (`oom_kill`). Send documents more often or check the image size.
+- **The batch disappeared:** it was not changed for 24 hours, or the staging folder was removed. The log
+  of `scan-web` says which.
+- **A document is in the batch but not in Paperless after Send:** `docker compose logs paperless` shows
+  consumption. Paperless imports the files a few at a time (OCR takes about 10 seconds per page).
 - **Login refused:** the buchindex credentials are the same for ports 8085, 8086 and 8087.
 
-## Tests done (2026-12-02)
+## Tests
 
-- On the printer: feeder, grayscale, one document per page (17 pages, imported into Paperless). Flatbed,
-  grayscale, one page (imported into Paperless). Scanner settings for the feeder and the flatbed, checked
-  against the request SANE sends.
-- Offline with a fake scanner: page order for two-sided scans (feeder and flatbed), cleanup and refusal of
-  old temp jobs, memory of the PDF writer (20 full-size pages, about 135 MB), blank and colour checks, page
-  routes and messages.
-- Not yet tested on the printer: colour scans, two-sided feeder scans, two-sided flatbed scans, and one
-  document for all pages from the feeder.
+Offline, with synthetic scanner pages and the pinned library versions (Pillow 13.0.0, pypdf 7.2.0,
+Flask 3.1.3):
+
+```bash
+cd scan-bridge && python -m unittest -v test_scan_batch
+```
+
+The tests cover the crop (A5 and A4 size, the margin), blank and colour detection, the PDF page sizes,
+batch operations (add, move, split, discard, crop and include toggles, titles, sending, name clashes,
+expiry), the page order of two-sided feeder scans, and the web API (header check, flatbed scan, two-sided
+feeder scan with Continue, send, move).
+
+Not yet tested on the printer: the crop on real pages (A5 from the flatbed and the feeder), a stapled
+multi-page document on the flatbed, two-sided feeder scans with the batch, colour scans, and a restart of
+`scan-web` during a batch.
 
 ## Limits
 
 - The printer's own feeder is single sided. Two sides are merged in software.
-- Blank pages are dropped. A page that is almost blank (for example a light form) may be dropped.
-- Colour is not tested on the printer yet.
-- Scans are not kept after delivery. Paperless holds the only copy, so back up Paperless as usual.
+- Blank pages are not sent by default and are shown in the batch. A page that is almost blank (for
+  example a light form) may be marked blank: check the preview.
+- The crop follows the ink (see "Cropping").
+- Batches are kept for 24 hours without changes. Paperless holds the only copy after sending, so back up
+  Paperless as usual.

@@ -1038,9 +1038,10 @@ services:
     image: docker.io/library/busybox:1.37.0
     restart: "no"
     logging: *logging
-    command: ["sh", "-c", "chown -R 1000:1000 /inbox"]
+    command: ["sh", "-c", "chown -R 1000:1000 /inbox /staging"]
     volumes:
       - ${DATA_DIR}/scan-bridge/inbox:/inbox
+      - ${DATA_DIR}/scan-bridge/staging:/staging
 
   # Moves each scan from the inbox onto the consume share that Paperless imports from. pull_scan.py
   # (run with docker compose exec) puts the scans into the inbox.
@@ -1077,8 +1078,11 @@ services:
       SCANNER_URL: ${SCANNER_URL:-http://192.168.178.60}
       # gunicorn writes a control socket to HOME; the root file system is read-only.
       HOME: /tmp
+      # Scanned pages wait here until they are sent to Paperless (batch.py). Survives restarts.
+      SCAN_STAGING: /var/spool/scan-staging
     volumes:
       - ${DATA_DIR}/scan-bridge/inbox:/var/spool/scan-bridge
+      - ${DATA_DIR}/scan-bridge/staging:/var/spool/scan-staging
 
   scan-bridge:
     build: ./scan-bridge

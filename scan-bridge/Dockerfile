@@ -13,7 +13,8 @@ RUN pip install "pillow==13.0.0" "pypdf==7.2.0" "flask==3.1.3" "gunicorn==27.0.1
 RUN groupadd --gid 1000 scanbridge \
     && useradd --uid 1000 --gid scanbridge --no-create-home --shell /usr/sbin/nologin scanbridge
 
-COPY bridge.py pull_scan.py web.py /opt/scan-bridge/
+COPY bridge.py pull_scan.py pages.py batch.py web.py /opt/scan-bridge/
+COPY static /opt/scan-bridge/static
 WORKDIR /opt/scan-bridge
 
 USER scanbridge

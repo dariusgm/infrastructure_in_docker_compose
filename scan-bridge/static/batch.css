@@ -1,0 +1,113 @@
+body {
+  font-family: system-ui, sans-serif;
+  margin: 1rem auto;
+  max-width: 1200px;
+  padding: 0 1rem;
+  color: #1d1d1f;
+}
+
+fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: end;
+  border: 1px solid #d0d0d5;
+  border-radius: 8px;
+}
+
+label { display: inline-flex; flex-direction: column; gap: 0.2rem; font-size: 0.9rem; }
+label:has(> input[type="checkbox"]) { flex-direction: row; align-items: center; }
+
+.hint { color: #6e6e73; font-size: 0.9rem; }
+
+#message { min-height: 1.5em; font-weight: 600; }
+
+.doc {
+  border: 1px solid #d0d0d5;
+  border-radius: 8px;
+  padding: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.doc-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+.doc-head .title { flex: 1 1 240px; font-size: 1rem; padding: 0.3rem 0.5rem; }
+
+.pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  min-height: 80px;
+  padding: 0.25rem;
+  border-radius: 6px;
+}
+
+.page {
+  position: relative;
+  width: 150px;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  padding: 0.4rem;
+  background: #f5f5f7;
+  cursor: grab;
+  font-size: 0.8rem;
+}
+
+.page img {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  pointer-events: none;
+}
+
+.page.excluded img { opacity: 0.4; }
+.page.dragging { opacity: 0.4; }
+.page.drop-before { border-color: #0a84ff; }
+
+.page .number {
+  position: absolute;
+  top: 0.3rem;
+  left: 0.3rem;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  border-radius: 4px;
+  padding: 0 0.35rem;
+}
+
+.badges { min-height: 1.1em; margin-top: 0.25rem; }
+.badge {
+  display: inline-block;
+  background: #ffe9a8;
+  border-radius: 4px;
+  padding: 0 0.3rem;
+  margin-right: 0.25rem;
+}
+
+.toggles { display: flex; gap: 0.6rem; margin-top: 0.25rem; }
+.toggles label { flex-direction: row; align-items: center; gap: 0.2rem; font-size: 0.8rem; }
+
+.page select { width: 100%; margin-top: 0.3rem; font-size: 0.8rem; }
+
+.buttons { display: flex; gap: 0.3rem; margin-top: 0.3rem; }
+.buttons button { flex: 1; padding: 0.2rem 0; }
+
+.new-document {
+  border: 2px dashed #a1a1a6;
+  border-radius: 8px;
+  padding: 1rem;
+  text-align: center;
+  color: #6e6e73;
+}
+.new-document.active { border-color: #0a84ff; background: #e8f2ff; }
+
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: 0.5; }
+button.send { font-weight: 600; }
