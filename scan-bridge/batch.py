@@ -148,24 +148,35 @@ def expire_old(now=None):
 
 # --- adding and changing pages -------------------------------------------------------------------
 
-def add_pages(raws, colour_mode, source, new_document=False):
-    """Add scanned pages (raw JPEG bytes, in scan order). They go to the last document, or to a new one.
+LAYOUTS = ("document", "page")
+
+
+def add_pages(raws, colour_mode, source, layout="document", append=False):
+    """Add scanned pages (raw JPEG bytes, in scan order) to the batch.
+
+    layout "document": all pages of this scan form one document. With append, they join the last document
+    of the batch instead of starting a new one (for a stapled document scanned page by page).
+    layout "page": every page is a document of its own.
 
     Returns (number of pages added, number of blank pages among them).
     """
+    if layout not in LAYOUTS:
+        raise BatchError("unknown output layout")
     if not raws:
         return 0, 0
     with lock:
         state = _load()
-        if new_document or not state["documents"]:
-            doc = _new_doc(state)
-        else:
+        if layout == "document" and append and state["documents"]:
             doc = state["documents"][-1]
+        else:
+            doc = None   # a new document, made for the first page (or for each page)
         os.makedirs(_pages_dir(), exist_ok=True)
         written = []
         blanks = 0
         try:
             for data in raws:
+                if doc is None or layout == "page":
+                    doc = _new_doc(state)
                 pid = uuid.uuid4().hex
                 info = pg.analyse(data, colour_mode)
                 with open(_raw_path(pid), "wb") as f:

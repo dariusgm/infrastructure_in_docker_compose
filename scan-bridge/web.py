@@ -55,19 +55,19 @@ def feeder_status():
     return _feeder["text"]
 
 
-def run_scan(source, color, sides, new_document):
+def run_scan(source, color, sides, layout, append):
     try:
         batch.expire_old()
         if sides == "two":
             if pull_scan.choose_source(source) == "feeder":
                 job, count = pull_scan.duplex_front(color)
                 with state_lock:
-                    state.update(busy=False, pending={"job": job, "color": color, "new_document": new_document},
+                    state.update(busy=False, pending={"job": job, "color": color, "layout": layout, "append": append},
                                  message=f"Front pages scanned: {count}. Turn the stack over, put it back in "
                                          "reverse order, load it into the feeder, then press Continue.")
                 return
         resolved, pages = pull_scan.scan_once(source, color)
-        _, blanks = batch.add_pages(pages, color, resolved, new_document)
+        _, blanks = batch.add_pages(pages, color, resolved, layout, append)
         message = describe_added(len(pages), resolved, blanks)
         if sides == "two":
             message += " Two sides on the flatbed: turn the sheet over, place it, and scan again."
@@ -82,10 +82,10 @@ def run_scan(source, color, sides, new_document):
         set_message(f"Error: {error}")
 
 
-def run_back(job, color, new_document):
+def run_back(job, color, layout, append):
     try:
         pages = pull_scan.duplex_back(job)
-        _, blanks = batch.add_pages(pages, color, "feeder", new_document)
+        _, blanks = batch.add_pages(pages, color, "feeder", layout, append)
         set_message(describe_added(len(pages), "feeder", blanks))
     except pull_scan.ScannerError as error:
         logging.warning("back pass not scanned: %s", error)
@@ -152,7 +152,12 @@ PAGE = """<!doctype html>
     <option value="colour">Colour</option>
   </select>
 </label>
-<label><input type="checkbox" name="new_document"> Start a new document with this scan</label>
+<fieldset class="output">
+<legend>Output</legend>
+<label><input type="radio" name="layout" value="document" checked> One document for all pages of this scan</label>
+<label><input type="radio" name="layout" value="page"> One document per page</label>
+<label><input type="checkbox" name="append"> Add to the last document instead of a new one (one document over several scans, e.g. flatbed pages)</label>
+</fieldset>
 <button type="submit" id="scan-button">Scan</button>
 </fieldset>
 </form>
@@ -199,14 +204,16 @@ def api_scan():
     source = data.get("source", "auto")
     sides = data.get("sides", "one")
     color = data.get("color", "gray")
-    new_document = bool(data.get("new_document"))
-    if source not in ("auto", "feeder", "flatbed") or color not in ("gray", "colour") or sides not in ("one", "two"):
+    layout = data.get("layout", "document")
+    append = bool(data.get("append")) and layout == "document"
+    if source not in ("auto", "feeder", "flatbed") or color not in ("gray", "colour") or sides not in ("one", "two") \
+            or layout not in batch.LAYOUTS:
         return jsonify(error="invalid choice"), 400
     with state_lock:
         if state["busy"] or state["pending"]:
             return jsonify(error="a scan is running or waiting for the back side"), 409
         state.update(busy=True, message="Scanning...")
-    threading.Thread(target=run_scan, args=(source, color, sides, new_document), daemon=True).start()
+    threading.Thread(target=run_scan, args=(source, color, sides, layout, append), daemon=True).start()
     return jsonify(ok=True)
 
 
@@ -217,7 +224,7 @@ def api_continue():
         if not pending or state["busy"]:
             return jsonify(error="no two-sided scan is waiting"), 409
         state.update(busy=True, message="Scanning the backs...")
-    threading.Thread(target=run_back, args=(pending["job"], pending["color"], pending["new_document"]),
+    threading.Thread(target=run_back, args=(pending["job"], pending["color"], pending["layout"], pending["append"]),
                      daemon=True).start()
     return jsonify(ok=True)
 

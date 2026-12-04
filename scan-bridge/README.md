@@ -150,8 +150,12 @@ Open the page on port 8087.
   and *Flatbed* force one source.
 - **Sides:** *One side* (default) or *Two sides*. Two sides applies to the feeder only (see below).
 - **Colour:** *Grayscale* (default) or *Colour*. A colour scan without any colour is kept in grayscale.
-- **Start a new document with this scan:** off by default. Without it, the pages go to the last document
-  of the batch. With it, they start a new one.
+- **Output:**
+  - *One document for all pages of this scan* (default): the pages of the scan form one document.
+  - *One document per page*: every page becomes a document of its own.
+  - *Add to the last document instead of a new one* (only with one document for the scan): the pages join
+    the last document of the batch. Use it for a stapled document scanned page by page on the flatbed.
+    Use **New document** on the batch to start a fresh one.
 
 Press **Scan**. The page refreshes while a scan runs. Only one scan runs at a time.
 
@@ -260,7 +264,7 @@ The page calls these routes with JSON. Each request that changes something must 
 | Route | Does |
 | --- | --- |
 | `GET /api/state` | Busy flag, message, pending two-sided scan, scanner line, documents with their pages. |
-| `POST /api/scan` | `{source, sides, color, new_document}`. Starts a scan in the background. |
+| `POST /api/scan` | `{source, sides, color, layout, append}`. `layout` is `document` or `page`. Starts a scan in the background. |
 | `POST /api/scan/continue`, `POST /api/scan/cancel` | The back pass of a two-sided feeder scan, or cancel it. |
 | `GET /api/page/<id>/thumb` | The preview of a page (JPEG). |
 | `POST /api/page/<id>/update` | `{crop}` or `{include}`. |

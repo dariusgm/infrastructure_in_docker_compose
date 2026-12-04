@@ -124,8 +124,8 @@ class CropAndAnalysis(unittest.TestCase):
 
 
 class BatchOperations(Workspace):
-    def add(self, *pages, new_document=False):
-        return batch.add_pages(list(pages), "gray", "flatbed", new_document)
+    def add(self, *pages, layout="document", append=False):
+        return batch.add_pages(list(pages), "gray", "flatbed", layout, append)
 
     def docs(self):
         return batch.view()
@@ -139,10 +139,33 @@ class BatchOperations(Workspace):
         self.assertEqual([p["include"] for p in docs[0]["pages"]], [True, False, True])
         self.assertTrue(docs[0]["pages"][1]["blank"])
 
-    def test_new_document_flag(self):
-        self.add(jpeg(ink=text_block(150, 150, 500, 500)))
-        self.add(jpeg(ink=text_block(150, 150, 500, 500)), new_document=True)
-        self.assertEqual([len(d["pages"]) for d in self.docs()], [1, 1])
+    def test_one_document_per_scan_by_default(self):
+        content = jpeg(ink=text_block(150, 150, 500, 500))
+        self.add(content, content)
+        self.add(content)
+        self.assertEqual([len(d["pages"]) for d in self.docs()], [2, 1])
+
+    def test_append_joins_the_last_document(self):
+        content = jpeg(ink=text_block(150, 150, 500, 500))
+        self.add(content)
+        self.add(content, append=True)
+        self.add(content, append=True)
+        self.assertEqual([len(d["pages"]) for d in self.docs()], [3])
+
+    def test_append_on_an_empty_batch_starts_a_document(self):
+        self.add(jpeg(ink=text_block(150, 150, 500, 500)), append=True)
+        self.assertEqual(len(self.docs()), 1)
+
+    def test_one_document_per_page(self):
+        content = jpeg(ink=text_block(150, 150, 500, 500))
+        self.add(content, jpeg(), content, layout="page")
+        docs = self.docs()
+        self.assertEqual([len(d["pages"]) for d in docs], [1, 1, 1])
+        self.assertEqual([d["pages"][0]["blank"] for d in docs], [False, True, False])
+
+    def test_unknown_layout_is_refused(self):
+        with self.assertRaises(batch.BatchError):
+            self.add(jpeg(), layout="book")
 
     def test_move_reorders_within_a_document(self):
         ids = self._three_pages()
@@ -331,12 +354,20 @@ class WebApi(Workspace):
         self.assertEqual(self.client.get("/api/state").get_json()["documents"][0]["title"], "Invoice")
         self.assertEqual(first, docs[0]["pages"][0]["id"])
 
+    def test_scan_with_one_document_per_page(self):
+        pages = [jpeg(ink=text_block(150, 150, 1000, 800)), jpeg(ink=text_block(150, 150, 900, 700))]
+        with mock.patch.object(pull_scan, "scan_once", return_value=("feeder", pages)):
+            self.client.post("/api/scan", json={"source": "feeder", "layout": "page"}, headers=self.headers)
+            self.wait_idle()
+        docs = self.client.get("/api/state").get_json()["documents"]
+        self.assertEqual([len(d["pages"]) for d in docs], [1, 1])
+
     def test_invalid_scan_choice_is_refused(self):
         response = self.client.post("/api/scan", json={"source": "usb"}, headers=self.headers)
         self.assertEqual(response.status_code, 400)
 
     def add_page(self):
-        batch.add_pages([jpeg(ink=text_block(150, 150, 500, 500))], "gray", "flatbed", False)
+        batch.add_pages([jpeg(ink=text_block(150, 150, 500, 500))], "gray", "flatbed", append=True)
 
 
 if __name__ == "__main__":

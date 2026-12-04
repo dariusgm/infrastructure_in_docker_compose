@@ -223,9 +223,18 @@
       source: form.source.value,
       sides: form.sides.value,
       color: form.color.value,
-      new_document: form.new_document.checked,
+      layout: form.layout.value,
+      append: form.append.checked,
     });
   });
+  // "Add to the last document" only applies to one document for the scan.
+  const syncAppend = () => {
+    const form = $("#scan-form");
+    form.append.disabled = form.layout.value !== "document";
+    if (form.append.disabled) form.append.checked = false;
+  };
+  document.querySelectorAll('input[name="layout"]').forEach((radio) => radio.addEventListener("change", syncAppend));
+  syncAppend();
   $("#continue-button").addEventListener("click", () => act("POST", "/api/scan/continue"));
   $("#cancel-button").addEventListener("click", () => act("POST", "/api/scan/cancel"));
   $("#new-document").addEventListener("click", () => act("POST", "/api/document"));
