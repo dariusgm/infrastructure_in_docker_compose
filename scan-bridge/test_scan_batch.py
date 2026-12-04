@@ -163,6 +163,15 @@ class BatchOperations(Workspace):
         self.assertEqual([len(d["pages"]) for d in docs], [1, 1, 1])
         self.assertEqual([d["pages"][0]["blank"] for d in docs], [False, True, False])
 
+    def test_documents_per_page_get_distinct_titles_and_files(self):
+        content = jpeg(ink=text_block(150, 150, 500, 500))
+        self.add(content, content, content, layout="page")
+        titles = [d["title"] for d in self.docs()]
+        self.assertEqual(len(set(titles)), 3)
+        inbox_files = [batch.send_document(d["id"], self.inbox)["file"] for d in self.docs()]
+        self.assertEqual(len(set(inbox_files)), 3)
+        self.assertEqual(len(os.listdir(self.inbox)), 3)
+
     def test_unknown_layout_is_refused(self):
         with self.assertRaises(batch.BatchError):
             self.add(jpeg(), layout="book")

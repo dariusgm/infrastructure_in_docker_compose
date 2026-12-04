@@ -105,7 +105,9 @@ def _effective_box(info):
 
 
 def _new_doc(state, position=None):
-    doc = {"id": uuid.uuid4().hex, "title": time.strftime("scan-%Y%m%d-%H%M%S"), "pages": []}
+    # The number keeps titles apart when several documents are made in the same second (one per page).
+    title = time.strftime("scan-%Y%m%d-%H%M%S") + f"-{len(state['documents']) + 1:02d}"
+    doc = {"id": uuid.uuid4().hex, "title": title, "pages": []}
     if position is None:
         state["documents"].append(doc)
     else:
