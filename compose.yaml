@@ -966,6 +966,8 @@ services:
       - "${HOST_IP}:8087:8087"
       # NAS backup page (nas-backup, web.py) behind the same login. See nas-backup/README.md.
       - "${HOST_IP}:8088:8088"
+      # MP3 transcription page (transcribe, web.py) behind the same login. See transcribe/README.md.
+      - "${HOST_IP}:8089:8089"
 
   # NAS backup to Internxt Drive: a worker that runs the transfers and a web page for progress,
   # speed and start/stop. Only buchindex-web (nginx, with login) publishes the page. See nas-backup/README.md.
@@ -1109,6 +1111,79 @@ services:
       - ${DATA_DIR}/scan-bridge/inbox:/var/spool/scan-bridge
       # SMB share from the NAS, mounted on the host by server/consume-mount.sh.
       - /mnt/paperless-consume:/consume
+
+  # MP3 to text with faster-whisper (large-v3, CPU). Two services from one image: the web page (upload
+  # and list, behind the login of buchindex-web on port 8089) and the worker, which transcribes in the
+  # background. The worker loads the model once, so it has its own container and memory limit.
+  # See transcribe/README.md.
+  transcribe:
+    build: ./transcribe
+    image: infrastructure-transcribe:1
+    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "4", "--timeout", "600", "web:app"]
+    restart: unless-stopped
+    logging: *logging
+    # Container root maps to the host user (rootless Docker), so the files in the data directory belong to it.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 256m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    environment:
+      HOME: /tmp
+      TRANSCRIBE_DATA: /var/spool/transcribe
+      TRANSCRIBE_MAX_UPLOAD_MB: "512"
+    volumes:
+      - ${DATA_DIR}/transcribe:/var/spool/transcribe
+    # Internal only: buchindex-web reaches the page on port 8000; nothing is published on the host.
+    expose:
+      - "8000"
+
+  transcribe-worker:
+    build: ./transcribe
+    image: infrastructure-transcribe:1
+    restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+    # large-v3 in int8 needs about 3 GiB while it runs; the limit leaves room for the audio decoder.
+    mem_limit: 6g
+    pids_limit: 128
+    healthcheck:
+      # The worker writes a heartbeat file; the check passes when it is fresh and the model is loaded.
+      test: ["CMD", "python", "/opt/transcribe/worker.py", "--health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      # The first start downloads the model (about 3 GB) if it is not in ${DATA_DIR}/transcribe/models yet.
+      start_period: 30m
+    environment:
+      HOME: /tmp
+      HF_HOME: /tmp/hf
+      TRANSCRIBE_DATA: /var/spool/transcribe
+      TRANSCRIBE_MODEL_DIR: /models
+      TRANSCRIBE_MODEL: large-v3
+      TRANSCRIBE_COMPUTE_TYPE: int8
+      TRANSCRIBE_THREADS: "6"
+      # Empty: the language is detected from the audio.
+      TRANSCRIBE_LANGUAGE: ""
+    volumes:
+      - ${DATA_DIR}/transcribe:/var/spool/transcribe
+      - ${DATA_DIR}/transcribe/models:/models
 
 # Example component:
 #

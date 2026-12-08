@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sprache aus MP3</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #f5f5f4; color: #1c1917; }
+    main { max-width: 900px; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+    h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+    form { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; background: #fff;
+           padding: 1rem; border-radius: 8px; box-shadow: 0 1px 2px #0002; }
+    button { padding: .5rem 1.1rem; border: 0; border-radius: 6px; background: #1d4ed8; color: #fff;
+             font-size: 1rem; cursor: pointer; }
+    button:disabled { background: #94a3b8; cursor: default; }
+    #message { min-height: 1.4rem; margin: .75rem 0; font-size: .95rem; }
+    #message.error { color: #b91c1c; }
+    .job { background: #fff; border-radius: 8px; box-shadow: 0 1px 2px #0002; padding: 1rem; margin-bottom: 1rem; }
+    .job-head { display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; margin-bottom: .5rem; }
+    .name { font-weight: 600; overflow-wrap: anywhere; }
+    .status { font-size: .85rem; white-space: nowrap; color: #57534e; }
+    .status.running { color: #1d4ed8; }
+    .status.done { color: #15803d; }
+    .status.failed { color: #b91c1c; }
+    textarea { width: 100%; box-sizing: border-box; min-height: 8rem; font: inherit; line-height: 1.5;
+               padding: .6rem; border: 1px solid #d6d3d1; border-radius: 6px; background: #fafaf9; resize: vertical; }
+    #empty { color: #57534e; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Sprache aus MP3</h1>
+  <form id="upload">
+    <input type="file" name="file" accept=".mp3,audio/mpeg" multiple required>
+    <button type="submit" id="send">Hochladen</button>
+  </form>
+  <div id="message" role="status"></div>
+  <p id="empty" hidden>Noch keine Dateien.</p>
+  <section id="jobs" aria-live="polite"></section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>
