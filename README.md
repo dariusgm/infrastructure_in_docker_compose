@@ -56,6 +56,7 @@ either is missing.
 | `pihole/` | Notes for Pi-hole, the network-wide DNS server with ad blocking. See `pihole/README.md`. |
 | `paperless/` | Notes for Paperless-ngx, the document management system, and its services. See `paperless/README.md`. |
 | `dashboard/` | Static start page on port 8080 with links to the web interfaces (Paperless, Immich, Pi-hole, Vaultwarden, Grafana). |
+| `transcribe/` | MP3 to text with faster-whisper (large-v3, CPU): upload page with login on port 8089 and a background worker. See `transcribe/README.md`. |
 | `mail/` | Stalwart mail server, LAN only: alerts and family mailboxes. Admin UI and IMAPS. See `mail/README.md`. |
 | `smoke/` | Smoke test that boots the whole stack with throwaway data and checks it, and a hook that runs it before `gh pr create`. See "Smoke test" below. |
 | `monitoring/` | Prometheus (metrics) and Grafana (graphs). Grafana on port 3000. See `monitoring/README.md`. |

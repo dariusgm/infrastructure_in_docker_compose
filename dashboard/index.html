@@ -64,6 +64,7 @@
     <tr><td>buchindex-web</td><td>8085</td><td>80</td><td>TCP</td><td>Such-Dashboard für buchindex, mit Login (Meilisearch-Oberfläche)</td></tr>
     <tr><td>scan-web (über buchindex-web)</td><td>8087</td><td>8087</td><td>TCP</td><td>Scanner-Seite (Quelle, Farbe, Dokument oder Seite), mit Login</td></tr>
     <tr><td>nas-backup (über buchindex-web)</td><td>8088</td><td>8088</td><td>TCP</td><td>NAS-Backup zu Internxt: Fortschritt, Geschwindigkeit, Start und Stopp, mit Login</td></tr>
+    <tr><td>transcribe (über buchindex-web)</td><td>8089</td><td>8089</td><td>TCP</td><td>MP3 in Text umwandeln (faster-whisper large-v3, CPU), mit Login</td></tr>
     <tr><td>meilisearch</td><td>127.0.0.1:7700</td><td>7700</td><td>TCP</td><td>Suchindex buchindex (nur lokal)</td></tr>
     <tr><td>laya-metrics</td><td>127.0.0.1:8100</td><td>8100</td><td>TCP</td><td>Laya-Judge-API mit Zähler (nur lokal)</td></tr>
   </tbody>
@@ -121,6 +122,7 @@
     { name: "Buchindex-Suche", scheme: "http", port: 8085, path: "/", note: "Such-Dashboard für Bücher (mit Login)" },
     { name: "Scanner", scheme: "http", port: 8087, path: "/", note: "Dokumente scannen (mit Login)" },
     { name: "NAS-Backup", scheme: "http", port: 8088, path: "/", note: "Backup des NAS zu Internxt (mit Login)" },
+    { name: "Sprache aus MP3", scheme: "http", port: 8089, path: "/", note: "MP3 in Text umwandeln (mit Login)" },
     { name: "Pi-hole", scheme: "http", port: 8082, path: "/admin", note: "DNS und Werbeblocker" },
     { name: "Vaultwarden", scheme: "https", port: 8084, path: "/", note: "Passwortverwaltung" },
     { name: "Grafana", scheme: "http", port: 3000, path: "/", note: "Überwachung" }
