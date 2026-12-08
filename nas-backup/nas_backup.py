@@ -249,6 +249,49 @@ class CallFailed(Exception):
     """A remote-control call failed for another reason. The file is retried, then left pending."""
 
 
+# Login: the Internxt token in rclone.conf expires. `rclone config reconnect` renews it from the stored
+# email and password. A 401 from Internxt makes the pass renew the login and start a new rclone session
+# (rclone reads the config only when it starts). LOGIN_ATTEMPTS failures in a row stop the pass, and the
+# web app shows the error until a renewal works again.
+LOGIN_ATTEMPTS = 3
+RECONNECT_TIMEOUT = 120
+_AUTH_FAILED = re.compile(r"\bUnauthorized\b|\bstatus 401\b")
+
+
+class LoginExpired(Exception):
+    """Internxt refused the login token (401). The pass renews the login and goes on."""
+
+
+class LoginFailed(Exception):
+    """The login could not be renewed LOGIN_ATTEMPTS times in a row. The pass stops."""
+
+
+def reconnect_login(cfg: Config) -> tuple[bool, str]:
+    """Run `rclone config reconnect` for the remote. Returns (ok, message). No rclone session needed."""
+    try:
+        proc = subprocess.run(["rclone", "config", "reconnect", f"{cfg.remote}:"],
+                              capture_output=True, text=True, timeout=RECONNECT_TIMEOUT)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        return False, f"rclone config reconnect: {exc}"
+    if proc.returncode != 0:
+        return False, f"rclone config reconnect exit {proc.returncode}: {proc.stderr.strip()[-200:]}"
+    return True, "login renewed"
+
+
+def renew_login_daily(cfg: Config) -> bool:
+    """Once a day, while no pass runs: renew the login and check it with a read-only call. Reports the outcome."""
+    ok, message = reconnect_login(cfg)
+    if ok:
+        try:
+            ok = subprocess.run(["rclone", "about", f"{cfg.remote}:"], capture_output=True,
+                                text=True, timeout=RECONNECT_TIMEOUT).returncode == 0
+            message = "daily login renewed" if ok else "daily check: rclone about failed after reconnect"
+        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+            ok, message = False, f"daily check: {exc}"
+    _report({"event": "login", "ok": ok, "message": message, "source": "daily"})
+    return ok
+
+
 def rate_limit_wait(attempt: int, rng=random) -> float:
     """Seconds to wait before retry number `attempt` (1 = first retry): 1, 2, 4, 8 minutes, capped at 8,
     plus up to one minute of jitter."""
@@ -325,6 +368,8 @@ class Session:
             text = exc.read().decode("utf-8", "replace")
             if _RATE_LIMIT.search(text):
                 raise RateLimited(text[:300])
+            if _AUTH_FAILED.search(text):
+                raise LoginExpired(text[:300])
             raise CallFailed(f"{method}: HTTP {exc.code}: {text[:300]}")
         except OSError as exc:  # connection refused, timeout, reset
             raise CallFailed(f"{method}: {exc}")
@@ -377,6 +422,45 @@ def ensure_session(session: Session) -> None:
         session.start()
 
 
+def renew_in_pass(session: Session, cfg: Config) -> None:
+    """Renew the login after a 401 and start a new rclone session. Gives up with LoginFailed after
+    LOGIN_ATTEMPTS failed renewals in a row. Every attempt is reported."""
+    for failures in range(1, LOGIN_ATTEMPTS + 1):
+        session.close()
+        ok, message = reconnect_login(cfg)
+        if ok:
+            try:
+                session.start()
+                session.raw("operations/about", {"fs": f"{cfg.remote}:"})
+            except LoginExpired as exc:
+                ok, message = False, f"Internxt refused the renewed login: {exc}"
+            except RateLimited as exc:
+                ok, message = False, f"rate limited while checking the login: {exc}"
+                wait_polled(session, rate_limit_wait(failures))
+            except CallFailed as exc:
+                ok, message = False, str(exc)
+        _report({"event": "login", "ok": ok, "message": message, "source": "pass"})
+        if ok:
+            log.info("Internxt login renewed; continuing the pass.")
+            return
+        log.warning("Login renewal %d of %d failed: %s", failures, LOGIN_ATTEMPTS, message)
+    raise LoginFailed(f"Internxt login failed {LOGIN_ATTEMPTS} times in a row: {message}")
+
+
+def call_with_login(session: Session, cfg: Config, fn):
+    """Run fn(). On a 401 renew the login and run fn once more. A second 401 stops the pass, so a
+    renewal that succeeds but is refused again cannot loop."""
+    try:
+        return fn()
+    except LoginExpired as exc:
+        log.warning("Internxt login expired (%s). Renewing it.", exc)
+        renew_in_pass(session, cfg)
+    try:
+        return fn()
+    except LoginExpired:
+        raise LoginFailed("Internxt refused the request again right after a login renewal")
+
+
 def tick(session: Session) -> None:
     if session.alive():
         check_tick(session.proc)
@@ -396,10 +480,13 @@ def wait_polled(session: Session, seconds: float) -> None:
 def copy_file_with_retries(session: Session, cfg: Config, src: Source, rel: str) -> bool:
     """Upload one file. Size-only: a file already on Internxt with the same size is skipped, so a resume
     after a stop or crash does not upload it twice. Retries other errors; a rate limit is not retried here."""
+    def upload() -> None:
+        ensure_session(session)
+        session.copy_file(str(src.path), rel, remote_folder(cfg, src.name), rel, size_only=True)
+
     for attempt in range(1, cfg.retries + 2):
         try:
-            ensure_session(session)
-            session.copy_file(str(src.path), rel, remote_folder(cfg, src.name), rel, size_only=True)
+            call_with_login(session, cfg, upload)
             return True
         except CallFailed as exc:
             log.warning("%s: %s failed (attempt %d): %s", src.name, rel, attempt, exc)
@@ -411,10 +498,13 @@ def copy_file_with_retries(session: Session, cfg: Config, src: Source, rel: str)
 def fetch_remote_manifest(session: Session, cfg: Config, src: Source, local: Path) -> bool:
     """Download the manifest pushed to Internxt, e.g. after the local state was lost."""
     local.parent.mkdir(parents=True, exist_ok=True)
-    try:
+    def download() -> None:
         ensure_session(session)
         session.copy_file(remote_folder(cfg), f"manifest-{src.name}.json.gz", str(local.parent), local.name,
                           size_only=False)
+
+    try:
+        call_with_login(session, cfg, download)
     except CallFailed as exc:
         log.info("%s: no manifest on Internxt (%s)", src.name, exc)
         return False
@@ -423,10 +513,13 @@ def fetch_remote_manifest(session: Session, cfg: Config, src: Source, local: Pat
 
 def push_manifest(session: Session, cfg: Config, src: Source, local: Path) -> bool:
     """Copy the local manifest to Internxt. Not size-only: an updated manifest can have the same size."""
-    try:
+    def upload() -> None:
         ensure_session(session)
         session.copy_file(str(local.parent), local.name, remote_folder(cfg), f"manifest-{src.name}.json.gz",
                           size_only=False)
+
+    try:
+        call_with_login(session, cfg, upload)
     except CallFailed as exc:
         log.error("Could not push the manifest of %s (%s). Local copy kept: %s", src.name, exc, local)
         return False

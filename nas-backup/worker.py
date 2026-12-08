@@ -22,6 +22,8 @@ import nas_backup as nb
 
 log = logging.getLogger("worker")
 
+LOGIN_DAILY_SECONDS = 86400  # the Internxt login is renewed once a day while no pass runs
+
 
 def minute_of_day(now: float) -> int:
     t = time.localtime(now)  # container TZ is Europe/Berlin
@@ -105,6 +107,18 @@ class Worker:
         elif event["event"] == "batch":
             self.push({"current": f"{event['source']}: batch {event['index']} of {event['batches']} "
                                   f"({event['files']} files)"})
+        elif event["event"] == "login":
+            self.push({"login_attempt_at": time.time()})
+            if event["ok"]:
+                self.push({"login_failures": 0, "login_renewed_at": time.time(), "login_error": None,
+                           "error": None})
+            else:
+                failures = int(self.status.get("login_failures", 0)) + 1
+                fields = {"login_failures": failures, "login_error": event["message"]}
+                if failures >= nb.LOGIN_ATTEMPTS:
+                    fields["error"] = (f"Internxt login failed {failures} times in a row: {event['message']}. "
+                                       "Check the remote with rclone config reconnect (see README, Setup).")
+                self.push(fields)
 
     def run_pass(self) -> None:
         self.push({"state": "running", "pass_started": time.time(), "current": None, "error": None})
@@ -115,6 +129,9 @@ class Worker:
             result = "stopped"
         except nb.ConfigError as exc:
             result = f"not started: {exc}"
+        except nb.LoginFailed as exc:
+            result = "stopped: login failed"
+            self.push({"error": str(exc)})
         except Exception as exc:  # keep the worker alive; the web app shows the error
             log.exception("pass failed")
             result = "failed"
@@ -144,6 +161,8 @@ class Worker:
                 else:
                     state, next_pass = "stopped", None
                 self.push({"state": state, "next_pass": next_pass, "rate": None, "rate_source": None})
+                if time.time() - self.status.get("login_attempt_at", 0) >= LOGIN_DAILY_SECONDS:
+                    nb.renew_login_daily(self.cfg)  # no pass runs here, so no rclone session holds the old token
                 time.sleep(5)
 
 

@@ -58,6 +58,18 @@ The service is not in `compose.yaml` yet. It needs the NAS mounts from above, th
 directory, the state directory and the environment, and goes in once the first test upload has
 worked.
 
+## Login renewal
+
+The Internxt token in `rclone.conf` expires. The sidecar keeps it valid:
+
+- Once a day, while no pass runs (also when the worker is stopped), it runs `rclone config reconnect`
+  with the stored login and checks it with `rclone about`.
+- When Internxt answers 401 during a pass, the pass runs the same renewal, starts a new rclone session
+  and continues with the file that failed. A second 401 right after a renewal stops the pass.
+- Three failed renewals in a row (daily or in a pass) set the error shown on the page. A successful
+  renewal clears it. To investigate, run `rclone config reconnect internxt:` in the container by hand
+  (see "Setup").
+
 ## Settings (environment variables)
 
 | Variable | Default | Meaning |

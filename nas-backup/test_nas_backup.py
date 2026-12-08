@@ -345,5 +345,91 @@ class LoopTests(unittest.TestCase):
         sleep.assert_called_with(5)
 
 
+
+class LoginSession(FakeSession):
+    """A FakeSession whose Internxt login can expire. `expired_uploads` uploads are refused with 401;
+    `verify_refused` checks after a renewal are refused with 401 too."""
+
+    def __init__(self, expired_uploads=0, verify_refused=0, **kw):
+        super().__init__(**kw)
+        self.expired_uploads = expired_uploads
+        self.verify_refused = verify_refused
+        self.restarts = 0
+
+    def start(self):
+        self.restarts += 1
+
+    def raw(self, method, params):
+        if self.verify_refused:
+            self.verify_refused -= 1
+            raise nb.LoginExpired("Unauthorized (status 401)")
+        return {}
+
+    def copy_file(self, src_fs, src_remote, dst_fs, dst_remote, *, size_only):
+        if self.expired_uploads and not src_fs.startswith("internxt:"):
+            self.expired_uploads -= 1
+            raise nb.LoginExpired("Unauthorized (status 401)")
+        super().copy_file(src_fs, src_remote, dst_fs, dst_remote, size_only=size_only)
+
+
+class LoginRenewalTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.nas = self.root / "nas"
+        self.nas.mkdir()
+        (self.nas / "a.jpg").write_bytes(b"aaa")
+        (self.nas / "b.jpg").write_bytes(b"bbbb")
+        self.cfg = nb.load_config({
+            "NAS_BACKUP_SOURCES": f"photos={self.nas}",
+            "NAS_BACKUP_LOG_DIR": str(self.root / "state"),
+            "NAS_BACKUP_RETRIES": "0",
+        })
+        self.src = self.cfg.sources[0]
+        self.events = []
+        nb.set_hooks(report=self.events.append)
+
+    def tearDown(self):
+        nb.set_hooks()
+        self._tmp.cleanup()
+
+    def test_401_renews_login_and_upload_continues(self):
+        session = LoginSession(expired_uploads=1)
+        with mock.patch.object(nb, "reconnect_login", return_value=(True, "login renewed")) as reconnect:
+            self.assertTrue(nb.backup_source(self.cfg, self.src, "stamp", session))
+        self.assertEqual(reconnect.call_count, 1)
+        self.assertGreaterEqual(session.restarts, 1)
+        self.assertEqual(session.uploaded(), ["a.jpg", "b.jpg"])
+        self.assertEqual([e["ok"] for e in self.events if e["event"] == "login"], [True])
+
+    def test_three_failed_renewals_in_a_row_stop_the_pass(self):
+        session = LoginSession(expired_uploads=99, verify_refused=99)
+        with mock.patch.object(nb, "reconnect_login", return_value=(True, "login renewed")) as reconnect:
+            with self.assertRaises(nb.LoginFailed):
+                nb.backup_source(self.cfg, self.src, "stamp", session)
+        self.assertEqual(reconnect.call_count, nb.LOGIN_ATTEMPTS)
+        login_events = [e for e in self.events if e["event"] == "login"]
+        self.assertEqual([e["ok"] for e in login_events], [False] * nb.LOGIN_ATTEMPTS)
+
+    def test_failed_reconnect_counts_as_failed_login(self):
+        session = LoginSession(expired_uploads=99)
+        with mock.patch.object(nb, "reconnect_login", return_value=(False, "bad password")) as reconnect:
+            with self.assertRaises(nb.LoginFailed) as ctx:
+                nb.backup_source(self.cfg, self.src, "stamp", session)
+        self.assertEqual(reconnect.call_count, nb.LOGIN_ATTEMPTS)
+        self.assertIn("bad password", str(ctx.exception))
+
+    def test_refused_again_right_after_renewal_stops_instead_of_looping(self):
+        session = LoginSession(expired_uploads=99)
+        with mock.patch.object(nb, "reconnect_login", return_value=(True, "login renewed")) as reconnect:
+            with self.assertRaises(nb.LoginFailed):
+                nb.backup_source(self.cfg, self.src, "stamp", session)
+        self.assertEqual(reconnect.call_count, 1)
+
+    def test_auth_error_text_detected(self):
+        self.assertIsNotNone(nb._AUTH_FAILED.search("refresh token: Unauthorized (status 401)"))
+        self.assertIsNone(nb._AUTH_FAILED.search("object not found"))
+
+
 if __name__ == "__main__":
     unittest.main()
