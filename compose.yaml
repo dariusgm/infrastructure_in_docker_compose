@@ -59,7 +59,7 @@ services:
   # Network-wide DNS server with ad and tracker blocking (see pihole/README.md).
   # Clients use HOST_IP as their DNS server. Admin UI: http://${HOST_IP}:8082/admin
   pihole:
-    image: pihole/pihole:2026.09.0
+    image: pihole/pihole:2026.12.0
     restart: unless-stopped
     logging: *logging
     environment:
@@ -86,7 +86,7 @@ services:
 
   # Web UI, API, consumer and scheduler of Paperless-ngx.
   paperless:
-    image: ghcr.io/paperless-ngx/paperless-ngx:3.5.1
+    image: ghcr.io/paperless-ngx/paperless-ngx:3.6.3
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -150,7 +150,7 @@ services:
 
   # PostgreSQL database. Version 18 keeps its files below /var/lib/postgresql.
   paperless-db:
-    image: docker.io/library/postgres:18.6-trixie
+    image: docker.io/library/postgres:18.7-trixie
     restart: unless-stopped
     logging: *logging
     networks:
@@ -214,7 +214,7 @@ services:
 
   # Apache Tika extracts text and metadata from Office documents.
   paperless-tika:
-    image: docker.io/apache/tika:3.3.1.0
+    image: docker.io/apache/tika:3.3.3.1
     restart: unless-stopped
     logging: *logging
     networks:
@@ -370,7 +370,7 @@ services:
   # Valkey (Redis-compatible) cache and job queue for Immich. Password required. No volume:
   # Immich rebuilds its content, so it needs neither persistence nor backup.
   immich-redis:
-    image: docker.io/valkey/valkey:9@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
+    image: docker.io/valkey/valkey:9@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d
     restart: unless-stopped
     logging: *logging
     networks:
@@ -395,7 +395,7 @@ services:
   # Separate project (tedornitier/immich-pet-tagger). It has its own CLIP and YOLO models, which it
   # downloads once into /data. The web UI has no login, so it is bound to loopback only.
   immich-pet-tagger:
-    image: ghcr.io/tedornitier/immich-pet-tagger:v1.10.0-cpu
+    image: ghcr.io/tedornitier/immich-pet-tagger:v1.11.0-cpu
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -431,7 +431,7 @@ services:
   # as. Under rootless Docker, container UID N maps to a subordinate host UID, so the
   # directories created by the deploy user are not writable by the container users.
   monitoring-init:
-    image: docker.io/library/busybox:1.37.0
+    image: docker.io/library/busybox:1.38.0
     restart: "no"
     logging: *logging
     command:
@@ -447,7 +447,7 @@ services:
 
   # Time series database. Scrapes the targets listed in monitoring/prometheus/prometheus.yml.
   prometheus:
-    image: docker.io/prom/prometheus:v3.15.1
+    image: docker.io/prom/prometheus:v3.17.0
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -474,7 +474,7 @@ services:
 
   # Dashboards. Web UI on port 3000 of HOST_IP. Only the admin account can sign in.
   grafana:
-    image: docker.io/grafana/grafana:13.2.4
+    image: docker.io/grafana/grafana:13.4.1
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -533,7 +533,7 @@ services:
 
   # One-shot: gives the mail data and configuration directories to the user Stalwart runs as (UID 2000).
   stalwart-init:
-    image: docker.io/library/busybox:1.37.0
+    image: docker.io/library/busybox:1.38.0
     restart: "no"
     logging: *logging
     command:
@@ -577,7 +577,7 @@ services:
 
   # One-shot: creates or updates the read-only exporter role in the Paperless database.
   paperless-db-setup:
-    image: docker.io/library/postgres:18.6-trixie
+    image: docker.io/library/postgres:18.7-trixie
     restart: "no"
     logging: *logging
     depends_on:
@@ -596,7 +596,7 @@ services:
       - psql -h paperless-db -U paperless -d paperless -v exporter_password="$$EXPORTER_PASSWORD" -f /sql/create-exporter-role.sql
 
   paperless-db-exporter:
-    image: docker.io/prometheuscommunity/postgres-exporter:v0.20.1
+    image: docker.io/prometheuscommunity/postgres-exporter:v0.21.1
     restart: unless-stopped
     logging: *logging
     networks:
@@ -640,7 +640,7 @@ services:
       DATA_SOURCE_NAME: postgresql://postgres_exporter:${IMMICH_EXPORTER_PASSWORD:?Set IMMICH_EXPORTER_PASSWORD in .env}@immich-db:5432/immich?sslmode=disable
 
   paperless-broker-exporter:
-    image: docker.io/oliver006/redis_exporter:v1.96.0
+    image: docker.io/oliver006/redis_exporter:v1.100.0
     restart: unless-stopped
     logging: *logging
     networks:
@@ -653,7 +653,7 @@ services:
       REDIS_PASSWORD: ${PAPERLESS_BROKER_PASSWORD:?Set PAPERLESS_BROKER_PASSWORD in .env}
 
   immich-redis-exporter:
-    image: docker.io/oliver006/redis_exporter:v1.99.0
+    image: docker.io/oliver006/redis_exporter:v1.100.0
     restart: unless-stopped
     logging: *logging
     networks:
@@ -667,7 +667,7 @@ services:
 
   # Reads the nginx stub_status page of url-proxy (see url-proxy/nginx.conf).
   url-proxy-exporter:
-    image: docker.io/nginx/nginx-prometheus-exporter:1.5.3
+    image: docker.io/nginx/nginx-prometheus-exporter:1.5.5
     restart: unless-stopped
     logging: *logging
     networks:
@@ -681,7 +681,7 @@ services:
   # cAdvisor reports CPU, memory, disk I/O and network I/O for every container. node-exporter reports
   # the host's memory pressure, disk and network. Both are read by Prometheus on the monitoring network.
   cadvisor:
-    image: ghcr.io/google/cadvisor:v0.60.4
+    image: ghcr.io/google/cadvisor:v0.62.0
     restart: unless-stopped
     logging: *logging
     networks:
@@ -696,7 +696,7 @@ services:
       - /dev/disk/:/dev/disk:ro
 
   node-exporter:
-    image: docker.io/prom/node-exporter:v1.12.1
+    image: docker.io/prom/node-exporter:v1.13.1
     restart: unless-stopped
     logging: *logging
     pid: host
@@ -733,7 +733,7 @@ services:
   # Runs once: hands the model directory to the UID the Laya image runs as (10001). Under rootless Docker
   # the deploy user cannot write to it otherwise. Same pattern as monitoring-init.
   laya-init:
-    image: docker.io/library/busybox:1.37.0
+    image: docker.io/library/busybox:1.38.0
     restart: "no"
     logging: *logging
     command: ["sh", "-c", "chown -R 10001:10001 /models"]
@@ -938,7 +938,7 @@ services:
   # The htpasswd file is written on the host to ${DATA_DIR}/buchindex/web/htpasswd, from WEB_USER and
   # WEB_PASSWORD in .env. Dashboard instance URL: http://${HOST_IP}:${BUCHINDEX_WEB_PORT:-8085}/api
   buchindex-web:
-    image: nginx:1.29-alpine
+    image: nginx:1.30-alpine
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -996,7 +996,7 @@ services:
 
   # Makes the buchindex data directory writable for the buchindex user (same UID as the image below).
   buchindex-init:
-    image: docker.io/library/busybox:1.37.0
+    image: docker.io/library/busybox:1.38.0
     restart: "no"
     logging: *logging
     command: ["sh", "-c", "mkdir -p /data/work && chown -R 10002:10002 /data"]
@@ -1037,7 +1037,7 @@ services:
   # --- Scanner bridge: scans from the Brother scanner to the consume share (see scan-bridge/README.md) ---
   # Runs once: gives the inbox to the UID the bridge runs as (1000), like laya-init.
   scan-bridge-init:
-    image: docker.io/library/busybox:1.37.0
+    image: docker.io/library/busybox:1.38.0
     restart: "no"
     logging: *logging
     command: ["sh", "-c", "chown -R 1000:1000 /inbox /staging"]
