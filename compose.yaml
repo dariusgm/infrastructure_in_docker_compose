@@ -278,7 +278,7 @@ services:
 
   # Web UI and API. The only Immich service with a published port.
   immich-server:
-    image: ghcr.io/immich-app/immich-server:v3.4.2
+    image: ghcr.io/immich-app/immich-server:v4.0.1
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -323,7 +323,7 @@ services:
   # CLIP embeddings (smart search) and face recognition. CPU image. Needs outbound access once,
   # to download its models (see immich/README.md).
   immich-machine-learning:
-    image: ghcr.io/immich-app/immich-machine-learning:v3.4.2
+    image: ghcr.io/immich-app/immich-machine-learning:v4.0.1
     restart: unless-stopped
     logging: *logging
     networks:
