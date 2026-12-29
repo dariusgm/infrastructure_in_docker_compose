@@ -894,7 +894,7 @@ services:
   # The books come from BUCHINDEX_BOOKS_DIR (default ~/books), mounted read-only; buchindex never writes there.
   # Only Meilisearch runs as a service. buchindex is a job: docker compose run --rm buchindex (default: sync).
   meilisearch:
-    image: getmeili/meilisearch:v1.56.2
+    image: getmeili/meilisearch:v1.60.2
     restart: unless-stopped
     logging: *logging
     environment:
