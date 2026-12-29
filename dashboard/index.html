@@ -53,10 +53,7 @@
     <tr><td>pihole</td><td>8082</td><td>80</td><td>TCP</td><td>Pi-hole Verwaltung</td></tr>
     <tr><td>paperless</td><td>8083</td><td>8000</td><td>TCP</td><td>Paperless-ngx Web</td></tr>
     <tr><td>immich-server</td><td>2283</td><td>2283</td><td>TCP</td><td>Immich Web und API</td></tr>
-    <tr><td>vaultwarden</td><td>8084</td><td>80</td><td>TCP</td><td>Vaultwarden Web</td></tr>
     <tr><td>grafana</td><td>3000</td><td>3000</td><td>TCP</td><td>Grafana</td></tr>
-    <tr><td>stalwart</td><td>443</td><td>443</td><td>TCP</td><td>Mail-Verwaltung (HTTPS)</td></tr>
-    <tr><td>stalwart</td><td>993</td><td>993</td><td>TCP</td><td>IMAPS (Mail-Abruf)</td></tr>
     <tr><td>dashboard</td><td>8080</td><td>8080</td><td>TCP</td><td>Diese Startseite</td></tr>
     <tr><td>llm</td><td>8091</td><td>8080</td><td>TCP</td><td>LLM-Chatmodell, OpenAI-kompatible API (Paperless, /v1)</td></tr>
     <tr><td>embedding</td><td>8090</td><td>8080</td><td>TCP</td><td>Embedding-Modell bge-m3, OpenAI-kompatible API (Paperless, /v1)</td></tr>
@@ -110,7 +107,7 @@
   </tbody>
 </table>
 </div>
-<p class="note">Diese Adressen gelten nur innerhalb des Docker-Netzwerks, nicht im Browser. Die Einrichtungsdienste monitoring-init, stalwart-init, paperless-db-setup und immich-db-setup laufen nur einmal beim Start.</p>
+<p class="note">Diese Adressen gelten nur innerhalb des Docker-Netzwerks, nicht im Browser. Die Einrichtungsdienste monitoring-init, paperless-db-setup und immich-db-setup laufen nur einmal beim Start.</p>
 
 <script>
   // Links use the host name this page was opened with, so no address is written into the page.
@@ -124,7 +121,6 @@
     { name: "NAS-Backup", scheme: "http", port: 8088, path: "/", note: "Backup des NAS zu Internxt (mit Login)" },
     { name: "Sprache aus MP3", scheme: "http", port: 8089, path: "/", note: "MP3 in Text umwandeln (mit Login)" },
     { name: "Pi-hole", scheme: "http", port: 8082, path: "/admin", note: "DNS und Werbeblocker" },
-    { name: "Vaultwarden", scheme: "https", port: 8084, path: "/", note: "Passwortverwaltung" },
     { name: "Grafana", scheme: "http", port: 3000, path: "/", note: "Überwachung" }
   ];
   document.getElementById("buchindex-host").textContent = "http://" + host + ":8085/api";
