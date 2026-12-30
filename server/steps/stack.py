@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Stack, env_file_arg, status, wait_until  # noqa: E402
 
-ONE_SHOT = {"monitoring-init", "stalwart-init", "paperless-db-setup", "immich-db-setup"}
+ONE_SHOT = {"monitoring-init", "paperless-db-setup", "immich-db-setup"}
 
 
 def expected_hashes(stack):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the lifecycle steps in order: host check, secrets, certificates, images, Stalwart, Paperless, stack.
+"""Runs the lifecycle steps in order: host check, secrets, images, Paperless token, stack.
 
   python3 server/steps/run.py <env-file>
 
@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from common import env_file_arg  # noqa: E402
 
-STEPS = ["host_check", "credentials", "tls", "images", "stalwart", "paperless_token", "stack"]
+STEPS = ["host_check", "credentials", "images", "paperless_token", "stack"]
 
 
 def write_values(env_path, values):

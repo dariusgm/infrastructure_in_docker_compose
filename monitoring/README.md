@@ -73,8 +73,8 @@ wait for their database, so the check cannot deadlock at start.
 the password from `PAPERLESS_EXPORTER_PASSWORD` / `IMMICH_EXPORTER_PASSWORD`. The `*-db-setup`
 services run it once after the database is healthy. It is safe to run again.
 
-Not yet covered: Paperless application metrics (needs an API token created in Paperless), Vaultwarden
-(no native metrics endpoint), and Pi-hole (v6 exporter not verified yet).
+Not yet covered: Paperless application metrics (needs an API token created in Paperless) and Pi-hole
+(v6 exporter not verified yet).
 
 ### Checks on the server
 

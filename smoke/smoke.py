@@ -3,13 +3,10 @@
 
 What it does:
   1. Preflight: Docker, free memory and disk, no other stack of this project running.
-  2. Writes a temporary .env (secrets generated, HOST_IP 127.0.0.2, DATA_DIR inside smoke/.run) and a
-     local CA with certificates for Vaultwarden and Stalwart.
+  2. Writes a temporary .env (secrets generated, HOST_IP 127.0.0.2, DATA_DIR inside smoke/.run).
   3. Starts every service and waits for the health checks (docker compose --wait).
-  4. Does the one-time setup that the READMEs describe: Stalwart bootstrap, certificate and metrics,
-     the Paperless metrics user.
-  5. Checks each endpoint, that Prometheus scrapes every target, that the exporters deliver data, and runs
-     the mail end-to-end test.
+  4. Does the one-time setup that the READMEs describe: the Paperless metrics user.
+  5. Checks each endpoint, that Prometheus scrapes every target, and that the exporters deliver data.
   6. Removes the containers and the temporary data, also when a check fails.
 
 Run from the repository root: python3 smoke/smoke.py   (exit 0 means every check passed)
@@ -19,7 +16,6 @@ import json
 import os
 import secrets
 import shutil
-import ssl
 import subprocess
 import sys
 import time
@@ -29,8 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / "smoke" / ".run"
 PROJECT = "smoke"
 HOST = "127.0.0.2"          # loopback, not the LAN address: no port clashes with a running stack
-MAIL_HOST = "mail.home.lan"
-ONE_SHOT = {"monitoring-init", "stalwart-init", "paperless-db-setup", "immich-db-setup"}
+ONE_SHOT = {"monitoring-init", "paperless-db-setup", "immich-db-setup"}
 KEEP = os.environ.get("SMOKE_KEEP") == "1"
 
 results = []
@@ -62,11 +57,6 @@ def compose_exec(service, *cmd, input_text=None):
 def curl_code(url, *extra):
     r = run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10", *extra, url])
     return r.stdout.strip() or "000"
-
-
-def ca_args():
-    return ["--cacert", str(RUN / "data" / "vaultwarden-tls" / "ca.pem"),
-            "--resolve", f"{MAIL_HOST}:443:{HOST}"]
 
 
 def env_value(name):
@@ -125,8 +115,6 @@ def preflight():
 FIXED = {
     "HOST_IP": HOST,
     "PAPERLESS_ADMIN_USER": "admin",
-    "MAIL_ADMIN_USER": "admin@home.lan",
-    "VAULTWARDEN_URL": f"https://{HOST}:8084",
 }
 
 
@@ -149,37 +137,7 @@ def write_env():
             value = secrets.token_hex(24)
         lines.append(f"{key}={value}")
     (RUN / "smoke.env").write_text("\n".join(lines) + "\n")
-    # Recovery administrator for the Stalwart bootstrap only, see override.yaml.
-    (RUN / "override.yaml").write_text(
-        "services:\n  stalwart:\n    environment:\n"
-        "      STALWART_RECOVERY_ADMIN: admin:${SMOKE_RECOVERY_PASSWORD}\n")
-    set_env("SMOKE_RECOVERY_PASSWORD", secrets.token_hex(16))
     check("temporary .env written", True)
-
-
-def write_certs():
-    data = RUN / "data"
-    vw = data / "vaultwarden-tls"
-    mail = data / "mail" / "tls"
-    for d in (vw, mail, data / "mail" / "etc", data / "mail" / "data", data / "monitoring" / "secrets"):
-        d.mkdir(parents=True, exist_ok=True)
-    openssl = lambda *a: run(["openssl", *a], check=True)
-    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-keyout", str(vw / "ca-key.pem"),
-            "-out", str(vw / "ca.pem"), "-subj", "/CN=Smoke Local CA")
-    ext = RUN / "ext.cnf"
-    ext.write_text(f"subjectAltName=DNS:localhost,DNS:{MAIL_HOST},IP:{HOST}\n"
-                   "extendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n")
-    for name, cn in (("vaultwarden", "localhost"), ("mail", MAIL_HOST)):
-        target = vw if name == "vaultwarden" else mail
-        openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", str(target / "key.pem" if name == "vaultwarden" else target / "privkey.pem"),
-                "-subj", f"/CN={cn}", "-out", str(RUN / f"{name}.csr"))
-        cert = target / ("cert.pem" if name == "vaultwarden" else "cert.pem")
-        openssl("x509", "-req", "-in", str(RUN / f"{name}.csr"), "-CA", str(vw / "ca.pem"),
-                "-CAkey", str(vw / "ca-key.pem"), "-CAcreateserial", "-days", "30", "-sha256",
-                "-extfile", str(ext), "-out", str(cert))
-    shutil.copy(vw / "ca.pem", mail / "ca.pem")
-    (mail / "fullchain.pem").write_text((mail / "cert.pem").read_text() + (vw / "ca.pem").read_text())
-    check("local CA and certificates written", True)
 
 
 # ---------- 3. start ----------
@@ -232,62 +190,6 @@ def start():
 
 # ---------- 4. one-time setup, as in the READMEs ----------
 
-def stalwart_bootstrap():
-    print("4. one-time setup")
-    # The bootstrap object is only accepted in bootstrap mode, over the recovery listener on 8080.
-    body = {"methodCalls": [["x:Bootstrap/set", {"update": {"singleton": {
-        "defaultHostname": MAIL_HOST, "defaultDomain": "home.lan",
-        "requestTlsCertificate": False, "generateDkimKeys": False}}}, "c1"]],
-        "using": ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"]}
-    r = compose_exec("stalwart", "sh", "-c",
-                     'curl -s -u "$STALWART_RECOVERY_ADMIN" -H "Content-Type: application/json" '
-                     '-X POST http://127.0.0.1:8080/jmap/ -d @-', input_text=json.dumps(body))
-    try:
-        created = json.loads(r.stdout)["methodResponses"][0][1]["updated"]["singleton"]
-        set_env("MAIL_ADMIN_PASSWORD", created["secret"])
-        check("stalwart bootstrap", True)
-        return True
-    except (ValueError, KeyError, IndexError):
-        check("stalwart bootstrap", False, r.stdout[:300])
-        return False
-
-
-def jmap_admin(body):
-    user, pw = env_value("MAIL_ADMIN_USER"), env_value("MAIL_ADMIN_PASSWORD")
-    cmd = ["curl", "-sk", "-u", f"{user}:{pw}", "-H", "Content-Type: application/json", "-X", "POST",
-           "https://127.0.0.1/jmap/", "-d", "@-"]
-    return compose_exec("stalwart", *cmd, input_text=json.dumps(body))
-
-
-def stalwart_restart():
-    """Recreates Stalwart and waits until its HTTPS listener answers (needed after bootstrap and after changes)."""
-    compose("up", "-d", "--force-recreate", "stalwart")
-    code = wait_until(lambda: compose_exec("stalwart", "sh", "-c",
-                      "curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1/healthz/live").stdout.strip() == "200",
-                      timeout=240, interval=5)
-    return bool(code)
-
-
-def stalwart_configure():
-    if not stalwart_restart():
-        check("stalwart HTTPS listener after restart", False)
-        return
-    using = ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"]
-    cert = {"methodCalls": [["x:Certificate/set", {"create": {"c1": {
-        "certificate": {"@type": "File", "filePath": "/etc/stalwart/tls/fullchain.pem"},
-        "privateKey": {"@type": "File", "filePath": "/etc/stalwart/tls/privkey.pem"}}}}, "c1"]], "using": using}
-    metrics = {"methodCalls": [["x:Metrics/set", {"update": {"singleton": {"prometheus": {
-        "@type": "Enabled", "authUsername": "prometheus",
-        "authSecret": {"@type": "Value", "secret": env_value("STALWART_METRICS_PASSWORD")}}}}}, "c1"]],
-        "using": using}
-    ok_cert = "created" in jmap_admin(cert).stdout
-    ok_metrics = "updated" in jmap_admin(metrics).stdout
-    check("stalwart certificate object", ok_cert)
-    check("stalwart metrics enabled", ok_metrics)
-    # Certificate and metrics settings take effect after a restart (see mail/README.md).
-    check("stalwart HTTPS listener after restart", stalwart_restart())
-
-
 def paperless_metrics_user():
     script = (ROOT / "monitoring" / "paperless" / "create-metrics-user.py").read_text()
     r = compose_exec("paperless", "python3", "/usr/src/paperless/src/manage.py", "shell", input_text=script)
@@ -324,7 +226,6 @@ def check_services():
 
 def check_endpoints():
     print("6. endpoints")
-    ca = str(RUN / "data" / "vaultwarden-tls" / "ca.pem")
     checks = [
         ("dashboard", f"http://{HOST}:8080/", {"200"}),
         ("grafana health", f"http://{HOST}:3000/api/health", {"200"}),
@@ -337,13 +238,6 @@ def check_endpoints():
     for name, url, ok_codes in checks:
         code = curl_code(url)
         check(f"{name} ({url})", code in ok_codes, f"HTTP {code}")
-    code = curl_code(f"https://{HOST}:8084/alive", "--cacert", ca)
-    check("vaultwarden over HTTPS", code == "200", f"HTTP {code}")
-    code = curl_code(f"https://{MAIL_HOST}/healthz/live", *ca_args())
-    check("stalwart HTTPS (mail.home.lan)", code == "200", f"HTTP {code}")
-    tls = run(["openssl", "s_client", "-connect", f"{HOST}:993", "-servername", MAIL_HOST,
-               "-CAfile", ca, "-verify_hostname", MAIL_HOST], input="")
-    check("stalwart IMAPS handshake verifies", "Verify return code: 0 (ok)" in tls.stdout)
 
 
 def prom_query(expr):
@@ -393,7 +287,6 @@ def check_metrics():
           count("node_pressure_memory_waiting_seconds_total") >= 1)
     check("Immich metrics arrive", count('up{job="immich"}', 1) >= 1)
     check("Paperless statistics arrive", count('up{job="paperless"}', 1) >= 1)
-    check("Stalwart metrics arrive", count('stalwart_users') >= 1)
 
 
 def check_grafana():
@@ -406,14 +299,6 @@ def check_grafana():
     except ValueError:
         status = None
     check("grafana data source Prometheus is working", status == "OK", r.stdout[:200])
-
-
-def check_mail():
-    print("9. mail end-to-end")
-    r = run(["bash", "mail/e2e-test.sh"], env={**os.environ, "ENV_FILE": str(RUN / "smoke.env"),
-                                                  "E2E_NETWORK": f"{PROJECT}_monitoring"})
-    check("mail send and read back", r.returncode == 0 and "PASS" in r.stdout,
-          (r.stdout + r.stderr)[-400:])
 
 
 # ---------- teardown ----------
@@ -443,18 +328,14 @@ def main():
         if not preflight():
             return 2
         write_env()
-        write_certs()
         if not start():
             dump_failed_logs()
             return 1
-        if stalwart_bootstrap():
-            stalwart_configure()
         paperless_metrics_user()
         check_services()
         check_endpoints()
         check_metrics()
         check_grafana()
-        check_mail()
     except Exception as exc:  # report, then still tear down
         check("smoke test ran to the end", False, repr(exc))
     finally:

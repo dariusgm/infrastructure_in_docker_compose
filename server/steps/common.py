@@ -13,7 +13,6 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-USING = ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"]
 
 
 def read_env(path):
@@ -78,11 +77,3 @@ class Stack:
 
     def wait_healthy(self, service, timeout):
         return wait_until(lambda: self.is_healthy(service), timeout)
-
-
-def jmap_admin(stack, env, body):
-    """A JMAP call to Stalwart as the admin, made inside the container, so no port has to be reachable."""
-    user, pw = env.get("MAIL_ADMIN_USER", ""), env.get("MAIL_ADMIN_PASSWORD", "")
-    cmd = ["curl", "-sk", "-u", f"{user}:{pw}", "-H", "Content-Type: application/json", "-X", "POST",
-           "https://127.0.0.1/jmap/", "-d", "@-"]
-    return stack.exec("stalwart", *cmd, input_text=json.dumps(body))
